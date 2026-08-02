@@ -76,6 +76,7 @@ class TestChatHappyPath:
             "message_id",
             "sql",
             "explanation",
+            "sql_explanation",
             "provider",
             "status",
             "statement_type",

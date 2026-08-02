@@ -138,6 +138,18 @@ pytest
 
 (`inquire_platform_test` is rebuilt from the real migration chain each run; `inquire_customer_test` is the scratch "customer" database the SQL-generation/execution tests run real queries against.)
 
+### Frontend tests
+
+```bash
+cd frontend
+npm install
+npm test          # vitest run
+```
+
+Covers the chart-inference and axis maths in `src/features/visualization/` — the
+logic that decides whether a result set can be charted and as what. It is tested
+because it got that decision wrong twice in ways only a rendered chart revealed.
+
 ### Optional: MySQL verification tests
 
 `backend/app/runtime/dialects` declares what each database can guarantee. For MySQL those declarations are checked against a real server by `tests/test_dialect_mysql.py`, which **skips** if no MySQL is reachable — Postgres is required to run the suite at all, MySQL is an extra. A skipped run leaves MySQL's capabilities unverified, and the skip message says so.

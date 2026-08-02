@@ -23,8 +23,12 @@ class ChatResult:
     conversation_id: UUID
     message_id: UUID
     sql: str
+    #: The reply shown in the conversation, written for someone who does not
+    #: read SQL. Never a description of the query -- see sql_explanation.
     explanation: str
     provider: str
+    #: What the SQL does, shown beside the SQL for whoever reviews it.
+    sql_explanation: str = ''
     # Populated by OrchestrationService, which wraps this service to add
     # validation/execution on top of plain generation -- left at these
     # defaults for callers (like tests) that only care about generation.
@@ -58,6 +62,7 @@ class RepairResult:
     sql: str
     explanation: str
     provider: str
+    sql_explanation: str = ''
 
 
 class SQLGenerationService:
@@ -122,16 +127,22 @@ class SQLGenerationService:
         except (LLMProviderCallError, ResponseParseError) as exc:
             raise SQLGenerationFailedError(str(exc)) from exc
 
+        answer = str(result.metadata.get('answer') or result.explanation or '')
+
         assistant_message = self.conversation_service.add_assistant_message(
-            conversation, content=result.explanation, generated_sql=result.sql
+            conversation,
+            content=answer,
+            generated_sql=result.sql,
+            sql_explanation=result.explanation,
         )
 
         return ChatResult(
             conversation_id=conversation.id,
             message_id=assistant_message.id,
             sql=result.sql,
-            explanation=result.explanation,
+            explanation=answer,
             provider=provider_row.model,
+            sql_explanation=result.explanation or '',
         )
 
     def repair(
@@ -187,15 +198,21 @@ class SQLGenerationService:
         except (LLMProviderCallError, ResponseParseError) as exc:
             raise SQLGenerationFailedError(str(exc)) from exc
 
+        answer = str(result.metadata.get('answer') or result.explanation or '')
+
         assistant_message = self.conversation_service.add_assistant_message(
-            conversation, content=result.explanation, generated_sql=result.sql
+            conversation,
+            content=answer,
+            generated_sql=result.sql,
+            sql_explanation=result.explanation,
         )
 
         return RepairResult(
             message_id=assistant_message.id,
             sql=result.sql,
-            explanation=result.explanation,
+            explanation=answer,
             provider=provider_row.model,
+            sql_explanation=result.explanation or '',
         )
 
     def _resolve_conversation(

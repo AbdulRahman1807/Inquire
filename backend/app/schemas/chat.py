@@ -18,7 +18,23 @@ class ChatResponse(BaseModel):
     conversation_id: UUID
     message_id: UUID
     sql: str
-    explanation: str
+    explanation: str = Field(
+        description=(
+            "The reply to show the person who asked, in the words of their "
+            "question. Never a description of the SQL -- someone using this "
+            "product is doing so because they do not read SQL, so narrating the "
+            "query at them defeats the point. For the technical description, "
+            "see `sql_explanation`."
+        ),
+    )
+    sql_explanation: str = Field(
+        default="",
+        description=(
+            "What the generated SQL does, for whoever reviews it before it "
+            "runs. May name tables and joins. Belongs beside the SQL, not at "
+            "the top of the answer."
+        ),
+    )
     provider: str
     status: Literal["executed", "confirmation_required", "no_query"]
     statement_type: str | None = None

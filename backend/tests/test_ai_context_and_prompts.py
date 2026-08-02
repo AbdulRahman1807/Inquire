@@ -151,18 +151,54 @@ class TestPromptBuilder:
 
 class TestResponseParser:
     def test_parses_plain_json(self):
-        result = parse_llm_response('{"sql": "SELECT 1;", "explanation": "test"}')
+        result = parse_llm_response(
+            '{"answer": "Your orders.", "sql": "SELECT 1;", "sql_explanation": "Selects a literal."}'
+        )
         assert result.sql == "SELECT 1;"
-        assert result.explanation == "test"
+        assert result.answer == "Your orders."
+        assert result.sql_explanation == "Selects a literal."
+
+    def test_the_two_explanations_are_kept_apart(self):
+        """
+        They are written for different readers: `answer` for the person who
+        asked and does not read SQL, `sql_explanation` for whoever checks the
+        query. Collapsing them is the bug this contract exists to prevent.
+        """
+        result = parse_llm_response(
+            '{"answer": "Your five newest orders.", "sql": "SELECT 1;",'
+            ' "sql_explanation": "Orders sorted by created_at descending, limit 5."}'
+        )
+        assert result.answer != result.sql_explanation
+        assert "created_at" not in result.answer
 
     def test_strips_markdown_code_fences(self):
-        result = parse_llm_response('```json\n{"sql": "SELECT 1;", "explanation": "test"}\n```')
+        result = parse_llm_response(
+            '```json\n{"answer": "a", "sql": "SELECT 1;", "sql_explanation": "b"}\n```'
+        )
         assert result.sql == "SELECT 1;"
 
     def test_empty_sql_is_a_valid_outcome_not_an_error(self):
-        result = parse_llm_response('{"sql": "", "explanation": "cannot answer from schema"}')
+        result = parse_llm_response(
+            '{"answer": "This database has no weather records.", "sql": "", "sql_explanation": ""}'
+        )
         assert result.sql == ""
-        assert result.explanation == "cannot answer from schema"
+        assert result.answer == "This database has no weather records."
+
+    def test_a_model_that_only_sends_the_old_field_still_works(self):
+        """
+        Weaker models ignore half an instruction. Falling back to the single
+        `explanation` field keeps them usable rather than turning a
+        partially-followed format into a 502 -- accepting that what reaches
+        the chat is SQL narration, which is the degraded case, not the goal.
+        """
+        result = parse_llm_response('{"sql": "SELECT 1;", "explanation": "Counts rows."}')
+        assert result.sql == "SELECT 1;"
+        assert result.answer == "Counts rows."
+        assert result.sql_explanation == "Counts rows."
+
+    def test_missing_answer_and_explanation_raises(self):
+        with pytest.raises(ResponseParseError):
+            parse_llm_response('{"sql": "SELECT 1;"}')
 
     def test_invalid_json_raises(self):
         with pytest.raises(ResponseParseError):

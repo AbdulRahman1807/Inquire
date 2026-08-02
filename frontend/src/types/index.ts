@@ -130,7 +130,14 @@ export type BackendChatResponse = {
   conversation_id: string
   message_id: string
   sql: string
+  /**
+   * The reply to show the person who asked, in the words of their question.
+   * Never a description of the SQL -- someone using this product is doing so
+   * because they do not read SQL.
+   */
   explanation: string
+  /** What the SQL does. Belongs beside the SQL, not at the top of the answer. */
+  sql_explanation: string
   provider: string
   status: 'executed' | 'confirmation_required' | 'no_query'
   statement_type: BackendStatementType | null

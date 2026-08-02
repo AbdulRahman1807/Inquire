@@ -22,7 +22,20 @@ class ResponseParseError(Exception):
 @dataclass
 class ParsedSQLResponse:
     sql: str
-    explanation: str
+    #: Written for the person who asked, in their terms. This is what the
+    #: conversation shows them.
+    answer: str
+    #: Written for whoever checks the query before it runs. May be technical.
+    sql_explanation: str
+
+
+def _string_field(data: dict, *names: str) -> str | None:
+    """First present string among *names*, or None."""
+    for name in names:
+        value = data.get(name)
+        if isinstance(value, str):
+            return value.strip()
+    return None
 
 
 def parse_llm_response(raw_content: str) -> ParsedSQLResponse:
@@ -33,13 +46,29 @@ def parse_llm_response(raw_content: str) -> ParsedSQLResponse:
     except json.JSONDecodeError as exc:
         raise ResponseParseError(f"LLM response was not valid JSON: {exc}") from exc
 
-    if not isinstance(data, dict) or "sql" not in data or "explanation" not in data:
-        raise ResponseParseError("LLM response JSON is missing the required 'sql'/'explanation' keys")
+    if not isinstance(data, dict):
+        raise ResponseParseError("LLM response JSON is not an object")
 
-    sql = data["sql"]
-    explanation = data["explanation"]
+    sql = data.get("sql")
+    if not isinstance(sql, str):
+        raise ResponseParseError("LLM response is missing a string 'sql' field")
 
-    if not isinstance(sql, str) or not isinstance(explanation, str):
-        raise ResponseParseError("LLM response 'sql' and 'explanation' must both be strings")
+    # `explanation` is the older single-field contract, where one sentence
+    # served both readers. Accepting it as a fallback keeps a weaker model
+    # that ignores half the instructions usable, rather than turning a
+    # partially-followed format into a hard 502 -- but it is a fallback, not
+    # a supported shape: what it produces is SQL narration in the chat
+    # bubble, which is exactly what the split exists to stop.
+    answer = _string_field(data, "answer", "explanation")
+    sql_explanation = _string_field(data, "sql_explanation", "explanation")
 
-    return ParsedSQLResponse(sql=sql.strip(), explanation=explanation.strip())
+    if answer is None:
+        raise ResponseParseError(
+            "LLM response is missing a string 'answer' field (or a legacy 'explanation')"
+        )
+
+    return ParsedSQLResponse(
+        sql=sql.strip(),
+        answer=answer,
+        sql_explanation=sql_explanation or "",
+    )

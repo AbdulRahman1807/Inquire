@@ -4,6 +4,7 @@ import { QueryStatusBadge } from '../query/QueryStatusBadge';
 import { SQLReview } from '../sql/SQLReview';
 import { ResultViewer } from '../results/ResultViewer';
 import { SparklesIcon, UserIcon } from '../common/Icons';
+import { resultHeadline } from '../../features/visualization/summarize';
 
 export interface ChatBubbleProps {
   message: Message;
@@ -12,6 +13,15 @@ export interface ChatBubbleProps {
 
 export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, onExecute }) => {
   const isUser = message.sender === 'user';
+
+  const result = message.executionResult;
+  const headline = React.useMemo(
+    () =>
+      result
+        ? resultHeadline(result.columns, result.rows, result.rows.length < result.totalCount)
+        : null,
+    [result],
+  );
 
   return (
     <div className={`flex items-start space-x-3 max-w-4xl ${isUser ? 'ml-auto flex-row-reverse space-x-reverse' : ''}`}>
@@ -49,6 +59,15 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, onExecute }) =>
             }`}
           >
             <p className="whitespace-pre-wrap">{message.text}</p>
+
+            {/* What actually came back. Computed from the rows, never written
+                by the model: the answer above is produced before the query
+                runs, so anything it claimed about results would be invention. */}
+            {headline && (
+              <p className="mt-2 pt-2 border-t border-slate-200 text-xs text-slate-600 dark:border-zinc-800 dark:text-zinc-400">
+                {headline}
+              </p>
+            )}
           </div>
         )}
 

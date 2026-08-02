@@ -20,7 +20,12 @@ class SQLGenerationResult(BaseModel):
     sql: str = Field(..., description="The generated SQL statement to execute.")
     explanation: str | None = Field(
         default=None,
-        description="Human-readable explanation of what the SQL does.",
+        description=(
+            "What the SQL does, for whoever reviews it before it runs. May name "
+            "tables and joins. This is NOT the line shown to the person who asked "
+            "the question -- see ChatResponse.answer, which is written for someone "
+            "who does not read SQL."
+        ),
     )
     confidence: float | None = Field(
         default=None,

@@ -437,7 +437,10 @@ class TestDialectAwareFewShots:
             assert "SELECT COUNT(*) AS customer_count FROM customers;" in rendered
             # The "decline rather than guess" example matters on every
             # dialect: it is what stops the model inventing tables.
-            assert "isn't answerable" in rendered
+            assert '"sql": ""' in rendered
+            # And every example carries the answer/sql_explanation split --
+            # a model shown one sentence for both readers collapses them.
+            assert '"answer"' in rendered and '"sql_explanation"' in rendered
 
 
 class TestConnectArgs:

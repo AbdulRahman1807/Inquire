@@ -41,13 +41,19 @@ class ConversationService:
         return self.message_repository.create(message)
 
     def add_assistant_message(
-        self, conversation: Conversation, *, content: str, generated_sql: str | None
+        self,
+        conversation: Conversation,
+        *,
+        content: str,
+        generated_sql: str | None,
+        sql_explanation: str | None = None,
     ) -> Message:
         message = Message(
             conversation_id=conversation.id,
             role=MessageRole.ASSISTANT,
             content=content,
             generated_sql=generated_sql or None,
+            sql_explanation=sql_explanation or None,
         )
         return self.message_repository.create(message)
 

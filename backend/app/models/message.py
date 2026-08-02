@@ -42,7 +42,25 @@ class Message(ORMBase):
     )
 
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    """
+    The turn as the conversation shows it.
+
+    On an assistant turn this is the reader-facing answer -- what was fetched,
+    in the words of the question -- not a description of the SQL. Those are
+    two different sentences for two different readers; see sql_explanation.
+    """
 
     generated_sql: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    sql_explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    """
+    What the generated SQL does, for whoever reviews it before confirming.
+    May name tables and joins.
+
+    Stored rather than derived because confirming a write re-renders the SQL
+    panel from the persisted message, and the LLM is never called again on
+    that path -- so an unstored explanation would simply vanish at the moment
+    someone is deciding whether to run the statement.
+    """
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")

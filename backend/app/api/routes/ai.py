@@ -46,6 +46,7 @@ def _to_chat_response(result) -> ChatResponse:
         message_id=result.message_id,
         sql=result.sql,
         explanation=result.explanation,
+        sql_explanation=result.sql_explanation,
         provider=result.provider,
         status=result.status,
         statement_type=result.statement_type,

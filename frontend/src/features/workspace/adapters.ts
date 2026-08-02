@@ -112,7 +112,7 @@ function toSQLReviewData(chat: BackendChatResponse): SQLReviewData | undefined {
   if (chat.status === 'no_query') return undefined
   return {
     sql: chat.sql,
-    explanation: chat.explanation,
+    explanation: chat.sql_explanation,
     // UNKNOWN never reaches this point -- the validator rejects it before a
     // chat response is ever returned. Every other BackendStatementType value
     // maps 1:1 onto QueryType.

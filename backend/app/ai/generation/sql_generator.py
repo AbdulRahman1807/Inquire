@@ -18,8 +18,16 @@ def generate_sql(provider: BaseLLMProvider, prompt: BuiltPrompt) -> SQLGeneratio
     response = provider.complete(system=prompt.system, user=prompt.user)
     parsed = parse_llm_response(response.raw_content)
 
+    # `explanation` on the shared contract is the *technical* one -- Runtime
+    # only ever surfaces it beside the SQL. The reader-facing `answer` rides
+    # in metadata rather than on this contract because the Runtime has no use
+    # for it; the chat layer picks it up.
     return SQLGenerationResult(
         sql=parsed.sql,
-        explanation=parsed.explanation,
-        metadata={"raw_content": response.raw_content, "model": response.model},
+        explanation=parsed.sql_explanation,
+        metadata={
+            "answer": parsed.answer,
+            "raw_content": response.raw_content,
+            "model": response.model,
+        },
     )

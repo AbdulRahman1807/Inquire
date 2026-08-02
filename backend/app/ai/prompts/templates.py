@@ -3,7 +3,18 @@
 import json
 
 OUTPUT_FORMAT_INSTRUCTIONS = """Respond with a single JSON object and nothing else, in exactly this shape:
-{"sql": "<the SQL query, or an empty string if one cannot be generated>", "explanation": "<a one or two sentence plain-English explanation>"}
+{"answer": "<one sentence, addressed to the person who asked>", "sql": "<the SQL query, or an empty string if one cannot be generated>", "sql_explanation": "<one or two sentences describing what the SQL does>"}
+
+"answer" and "sql_explanation" are written for two different readers and must not be the same sentence.
+
+"answer" is read by someone who does not know SQL and does not want to. Restate what you are fetching, in the words of their question and their business -- not in the words of the query. Never mention SQL, tables, columns, rows, joins, sorting, filtering or limits. Do not describe the query at all; describe what they will be looking at. You are answering before the query has run, so never state a result, a number, or a finding you cannot know yet.
+  Good: "The five most recent orders, newest first."
+  Good: "Scrap totals for each production line, last month."
+  Bad:  "Selects all columns from orders sorted by created_at descending, limited to 5."
+  Bad:  "This query joins orders to customers."
+
+"sql_explanation" is read by someone checking the query before it runs, and may be technical. Name the tables, the joins and the filters.
+
 Do not include markdown code fences, commentary, or any text outside that JSON object."""
 
 
@@ -42,24 +53,31 @@ _DEFAULT_ROW_LIMIT_EXAMPLE = (
 
 
 def _few_shot_examples(dialect: str) -> list[dict[str, str]]:
+    # Each example is carrying the answer/sql_explanation split as much as it
+    # is carrying the SQL. A model shown one sentence used for both readers
+    # will collapse them back together, which is the failure this contract
+    # exists to fix.
     return [
         {
             "question": "Show me the 5 most recent orders",
+            "answer": "Your five most recent orders, newest first.",
             "sql": _ROW_LIMIT_EXAMPLES.get(dialect, _DEFAULT_ROW_LIMIT_EXAMPLE),
-            "explanation": (
-                "Selects all columns from orders, sorted by most recent first, "
+            "sql_explanation": (
+                "Selects all columns from orders, sorted by created_at descending, "
                 "limited to 5 rows."
             ),
         },
         {
             "question": "How many customers do we have?",
+            "answer": "The total number of customers on record.",
             "sql": "SELECT COUNT(*) AS customer_count FROM customers;",
-            "explanation": "Counts all rows in the customers table.",
+            "sql_explanation": "Counts all rows in the customers table.",
         },
         {
             "question": "What's the weather like today?",
+            "answer": "That isn't something this database holds — it has no weather records.",
             "sql": "",
-            "explanation": "This question isn't answerable from the connected database's schema.",
+            "sql_explanation": "",
         },
     ]
 
@@ -67,7 +85,13 @@ def _few_shot_examples(dialect: str) -> list[dict[str, str]]:
 def render_few_shot_examples(dialect: str) -> str:
     lines = ["Examples:"]
     for example in _few_shot_examples(dialect):
-        answer = json.dumps({"sql": example["sql"], "explanation": example["explanation"]})
+        rendered = json.dumps(
+            {
+                "answer": example["answer"],
+                "sql": example["sql"],
+                "sql_explanation": example["sql_explanation"],
+            }
+        )
         lines.append(f'Q: {example["question"]}')
-        lines.append(f"A: {answer}")
+        lines.append(f"A: {rendered}")
     return "\n".join(lines)

@@ -163,8 +163,12 @@ class OrchestrationService:
             conversation_id=conversation.id,
             message_id=message.id,
             sql=message.generated_sql,
+            # Both persisted at generation time. Confirming never re-invokes
+            # the LLM, so these are exactly the words the caller was shown
+            # when they decided.
             explanation=message.content,
             provider="",
+            sql_explanation=message.sql_explanation or "",
         )
 
         self._validate_and_execute_or_defer(
@@ -346,6 +350,7 @@ class OrchestrationService:
             chat_result.message_id = repair.message_id
             chat_result.sql = repair.sql
             chat_result.explanation = repair.explanation
+            chat_result.sql_explanation = repair.sql_explanation
             chat_result.provider = repair.provider
             chat_result.repair_attempts = attempt
             chat_result.original_sql = original_sql

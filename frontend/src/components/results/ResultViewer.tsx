@@ -3,14 +3,37 @@ import type { ExecutionResult } from '../../types';
 import { Table, type Column } from '../common/Table';
 import { Button } from '../ui/Button';
 import { Input } from '../common/Input';
-import { SearchIcon, DownloadIcon, CopyIcon, CheckIcon, TableIcon, ClockIcon } from '../common/Icons';
+import {
+  SearchIcon,
+  DownloadIcon,
+  CopyIcon,
+  CheckIcon,
+  TableIcon,
+  ClockIcon,
+  BarChartIcon,
+  LightbulbIcon,
+} from '../common/Icons';
 import { useToast } from '../common/ToastContext';
+import { ChartPanel } from './ChartPanel';
+import { InsightsPanel } from './InsightsPanel';
 
 export interface ResultViewerProps {
   result: ExecutionResult;
 }
 
+type ResultView = 'table' | 'chart' | 'insights';
+
+const VIEWS: { id: ResultView; label: string; icon: React.FC<{ size?: number }> }[] = [
+  { id: 'table', label: 'Table', icon: TableIcon },
+  { id: 'chart', label: 'Chart', icon: BarChartIcon },
+  { id: 'insights', label: 'Insights', icon: LightbulbIcon },
+];
+
 export const ResultViewer: React.FC<ResultViewerProps> = ({ result }) => {
+  // Table first, always. The chart is an aid to reading the result, not a
+  // replacement for it -- and it is the table that satisfies the relief rule
+  // for the two low-contrast palette slots (see features/visualization/palette).
+  const [view, setView] = useState<ResultView>('table');
   const [searchTerm, setSearchTerm] = useState('');
   const [sortKey, setSortKey] = useState<string | undefined>(undefined);
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
@@ -187,6 +210,40 @@ export const ResultViewer: React.FC<ResultViewerProps> = ({ result }) => {
         </div>
       </div>
 
+      {/* View switch */}
+      <div
+        role="tablist"
+        aria-label="Result view"
+        className="flex items-center gap-1 mb-4 border-b border-slate-200 dark:border-zinc-800"
+      >
+        {VIEWS.map(({ id, label, icon: Icon }) => {
+          const active = view === id;
+          return (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={active}
+              onClick={() => setView(id)}
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 -mb-px transition ${
+                active
+                  ? 'border-cyan-500 text-cyan-700 dark:text-cyan-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-500 dark:hover:text-zinc-200'
+              }`}
+            >
+              <Icon size={14} />
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
+      {view === 'chart' && <ChartPanel result={result} />}
+      {view === 'insights' && (
+        <InsightsPanel result={result} truncated={result.rows.length < result.totalCount} />
+      )}
+
+      {view === 'table' && (
+      <>
       {/* Controls Bar: Search & Pagination Selector */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="w-full sm:w-64">
@@ -261,6 +318,8 @@ export const ResultViewer: React.FC<ResultViewerProps> = ({ result }) => {
           </Button>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };
