@@ -81,6 +81,8 @@ class TestChatHappyPath:
             "statement_type",
             "execution",
             "preview",
+            "repair_attempts",
+            "original_sql",
         }
         assert body["sql"].startswith("SELECT c.name")
         assert body["explanation"] == "Aggregates revenue by customer and returns the top 10."

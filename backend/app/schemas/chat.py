@@ -31,3 +31,19 @@ class ChatResponse(BaseModel):
             "`preview.summary` is a plain-English line safe to show as-is."
         ),
     )
+    repair_attempts: int = Field(
+        default=0,
+        description=(
+            "How many corrected attempts it took after the database rejected the "
+            "first statement. 0 means the first attempt ran. Non-zero means `sql` "
+            "and `message_id` describe the correction, not the original."
+        ),
+    )
+    original_sql: str | None = Field(
+        default=None,
+        description=(
+            "The statement the database rejected, when repair_attempts > 0. "
+            "Surfaced rather than hidden: an answer that took two tries is worth "
+            "checking before it is acted on."
+        ),
+    )

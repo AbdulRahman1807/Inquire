@@ -301,6 +301,15 @@ class _FakeLLMState:
     last_request_body: dict | None = None
     request_count = 0
 
+    # Consumed one per request, before response_content is consulted. Needed
+    # by anything that makes the pipeline call the LLM more than once in a
+    # single request and wants a different answer each time -- the
+    # self-correction round-trip, where the first answer must fail and the
+    # second must work. Every request body is kept in request_bodies so a
+    # test can assert what the second prompt actually contained.
+    response_queue: list[str] = []
+    request_bodies: list[dict] = []
+
     @classmethod
     def reset(cls) -> None:
         cls.response_content = json.dumps({"sql": "SELECT 1;", "explanation": "default canned response"})
@@ -308,13 +317,22 @@ class _FakeLLMState:
         cls.model_name = "fake-model-v1"
         cls.last_request_body = None
         cls.request_count = 0
+        cls.response_queue = []
+        cls.request_bodies = []
 
 
 class _FakeLLMHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", 0))
-        _FakeLLMState.last_request_body = json.loads(self.rfile.read(length))
+        body_in = json.loads(self.rfile.read(length))
+        _FakeLLMState.last_request_body = body_in
+        _FakeLLMState.request_bodies.append(body_in)
         _FakeLLMState.request_count += 1
+
+        if _FakeLLMState.response_queue:
+            content = _FakeLLMState.response_queue.pop(0)
+        else:
+            content = _FakeLLMState.response_content
 
         self.send_response(_FakeLLMState.status_code)
         self.send_header("Content-Type", "application/json")
@@ -322,7 +340,7 @@ class _FakeLLMHandler(BaseHTTPRequestHandler):
 
         body = {
             "model": _FakeLLMState.model_name,
-            "choices": [{"message": {"content": _FakeLLMState.response_content}}],
+            "choices": [{"message": {"content": content}}],
         }
         self.wfile.write(json.dumps(body).encode())
 

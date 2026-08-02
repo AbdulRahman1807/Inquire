@@ -100,3 +100,19 @@ class MessageAlreadyExecutedError(Exception):
 
 class MessageHasNoGeneratedSQLError(Exception):
     """Raised when confirming a message that never produced a SQL statement."""
+
+
+class RepairScopeViolationError(Exception):
+    """
+    Raised when self-correction produces a statement that isn't the type it
+    was allowed to produce.
+
+    Self-correction is only ever applied to a failed SELECT, and its output
+    must be a SELECT too. A model handed `SELECT * FROM ordrs` and the error
+    `relation "ordrs" does not exist` can answer with a CREATE TABLE, and
+    that statement would arrive here already past the point where the user
+    was asked to confirm anything -- the first attempt was a SELECT, so no
+    confirmation was ever required. This exception is what stops it, and it
+    is caught internally rather than surfaced: the caller sees the original
+    database error, which is the honest answer to what they asked.
+    """

@@ -9,7 +9,12 @@ from app.api.deps import (
     require_permission,
 )
 from app.models.user import User
-from app.runtime.exceptions import InsufficientRuntimePermissionsError, SQLValidationError
+from app.runtime.exceptions import (
+    ExecutionError,
+    ExecutionTimeoutError,
+    InsufficientRuntimePermissionsError,
+    SQLValidationError,
+)
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.llm_provider import LLMProviderCreate, LLMProviderRead, LLMProviderUpdate
 from app.services.exceptions import (
@@ -45,6 +50,8 @@ def _to_chat_response(result) -> ChatResponse:
         statement_type=result.statement_type,
         execution=result.execution,
         preview=result.preview,
+        repair_attempts=result.repair_attempts,
+        original_sql=result.original_sql,
     )
 
 
@@ -82,6 +89,14 @@ def chat(
         ) from exc
     except InsufficientRuntimePermissionsError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    # Same mapping the raw /connections/{id}/execute path uses. Reached when
+    # the statement failed and self-correction either was not applicable or
+    # did not produce something that ran; the message carries the database's
+    # own (sanitized) complaint.
+    except ExecutionTimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail=str(exc)) from exc
+    except ExecutionError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return _to_chat_response(result)
 
@@ -109,6 +124,12 @@ def confirm_chat(
         ) from exc
     except InsufficientRuntimePermissionsError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ExecutionTimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail=str(exc)) from exc
+    except ExecutionError as exc:
+        # Never self-corrected: this is the confirm path, where the caller
+        # approved this exact statement. See OrchestrationService.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return _to_chat_response(result)
 

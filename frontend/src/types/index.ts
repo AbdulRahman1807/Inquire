@@ -136,6 +136,13 @@ export type BackendChatResponse = {
   statement_type: BackendStatementType | null
   execution: BackendExecutionResponse | null
   preview: BackendWritePreview | null
+  /**
+   * Non-zero when the database rejected the first statement and the model
+   * was given the error to correct it. `sql` and `message_id` above are then
+   * the correction; `original_sql` is what failed.
+   */
+  repair_attempts: number
+  original_sql: string | null
 }
 
 export type BackendMessage = {

@@ -20,3 +20,8 @@ frontend/dist/
 # IDE
 .vscode/
 .idea/
+
+# Local-only engineering notes. findings.md is an inventory of this system's
+# own weak points -- useful to work from, not something to hand to anyone who
+# gains read access to the repo.
+findings.md

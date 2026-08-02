@@ -407,6 +407,309 @@ class TestOrchestrationConfirmationFlow:
             execute()
 
 
+class TestSelfCorrection:
+    """
+    One bounded round-trip when the database rejects a generated SELECT.
+
+    The fake LLM server's response_queue is what makes this testable: the
+    first answer is SQL the database will refuse, the second is the
+    correction, and both go through a real HTTP round trip against a real
+    Postgres, same as every other test here.
+    """
+
+    def _ready(self, client, auth_header, ai_user, superuser, target_db_params, fake_llm_server):
+        conn_id = _make_ready_connection(client, auth_header, ai_user, target_db_params)
+        client.post(
+            "/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser)
+        )
+        return conn_id
+
+    def test_rejected_select_is_corrected_and_executed(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server
+    ):
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+        fake_llm_server["state"].response_queue = [
+            json.dumps(
+                {"sql": "SELECT no_such_column FROM customers", "explanation": "Lists customers."}
+            ),
+            json.dumps({"sql": "SELECT id, name FROM customers", "explanation": "Lists customers."}),
+        ]
+
+        response = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Show me all customers."},
+            headers=auth_header(ai_user),
+        )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "executed"
+        assert body["execution"]["success"] is True
+        # The caller is told the answer took two tries, and what failed.
+        assert body["repair_attempts"] == 1
+        assert body["original_sql"] == "SELECT no_such_column FROM customers"
+        assert body["sql"] == "SELECT id, name FROM customers"
+
+    def test_a_working_select_never_triggers_a_second_llm_call(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server
+    ):
+        """The repair path costs an LLM call; it must not fire on success."""
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+        fake_llm_server["state"].response_content = json.dumps(
+            {"sql": "SELECT id, name FROM customers", "explanation": "Lists customers."}
+        )
+        before = fake_llm_server["state"].request_count
+
+        body = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Show me all customers."},
+            headers=auth_header(ai_user),
+        ).json()
+
+        assert body["status"] == "executed"
+        assert body["repair_attempts"] == 0
+        assert body["original_sql"] is None
+        assert fake_llm_server["state"].request_count - before == 1
+
+    def test_the_repair_prompt_carries_the_failed_sql_and_the_db_error(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server
+    ):
+        """
+        The whole point of the feature: the model has to actually see what
+        the database said. A retry that just re-asks the same question is
+        not self-correction.
+        """
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+        fake_llm_server["state"].response_queue = [
+            json.dumps({"sql": "SELECT no_such_column FROM customers", "explanation": "Lists."}),
+            json.dumps({"sql": "SELECT id FROM customers", "explanation": "Lists."}),
+        ]
+        fake_llm_server["state"].request_bodies = []
+
+        client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Show me all customers."},
+            headers=auth_header(ai_user),
+        )
+
+        assert len(fake_llm_server["state"].request_bodies) == 2
+        repair_prompt = json.dumps(fake_llm_server["state"].request_bodies[1])
+        assert "no_such_column" in repair_prompt
+        # Postgres' own wording for the failure, carried through
+        # ExecutionError.diagnostic().
+        assert "does not exist" in repair_prompt
+        # And the schema, so the model has something to correct *to*.
+        assert "customers" in repair_prompt
+
+    def test_a_correction_that_is_not_a_select_is_refused(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, db_session
+    ):
+        """
+        The security boundary of this feature.
+
+        The first statement was a SELECT, so nothing was ever put in front of
+        the user to confirm. If the model answers the repair with a DELETE,
+        executing it would run a destructive statement with no confirmation
+        step anywhere in its history. ai_user holds execution:execute, the
+        blanket grant that covers DELETE, so the permission checker would
+        allow this -- the scope guard is the only thing stopping it, which is
+        exactly what this asserts.
+        """
+        from app.models.audit_log import AuditLog
+
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+
+        # Seed a row the rogue DELETE would destroy if it ran.
+        tag = uuid.uuid4().hex[:8]
+        email = f"repair-{tag}@example.com"
+        fake_llm_server["state"].response_content = json.dumps(
+            {
+                "sql": f"INSERT INTO customers (email, name) VALUES ('{email}', 'Scope')",
+                "explanation": "Adds a customer.",
+            }
+        )
+        seed = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Add a customer."},
+            headers=auth_header(ai_user),
+        ).json()
+        client.post(f"/ai/chat/{seed['message_id']}/confirm", headers=auth_header(ai_user))
+
+        fake_llm_server["state"].response_queue = [
+            json.dumps({"sql": "SELECT no_such_column FROM customers", "explanation": "Lists."}),
+            json.dumps(
+                {"sql": "DELETE FROM customers", "explanation": "Clearing the table instead."}
+            ),
+        ]
+
+        response = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Show me all customers."},
+            headers=auth_header(ai_user),
+        )
+
+        # The caller gets the original SELECT's error, not a surprise DELETE.
+        assert response.status_code == 400
+        assert "no_such_column" in response.json()["detail"]
+
+        abandoned = (
+            db_session.query(AuditLog)
+            .filter(AuditLog.event_type == "SQL_REPAIR_ABANDONED")
+            .order_by(AuditLog.created_at.desc())
+            .first()
+        )
+        assert abandoned is not None
+        assert abandoned.event_metadata["reason"] == "not_a_select"
+
+        # And the row is still there.
+        fake_llm_server["state"].response_queue = []
+        fake_llm_server["state"].response_content = json.dumps(
+            {
+                "sql": f"SELECT id FROM customers WHERE email = '{email}'",
+                "explanation": "Finds the customer.",
+            }
+        )
+        check = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Find that customer."},
+            headers=auth_header(ai_user),
+        ).json()
+        assert check["execution"]["rows_affected"] == 1
+
+    def test_model_declining_to_repair_returns_the_original_error(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server
+    ):
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+        fake_llm_server["state"].response_queue = [
+            json.dumps({"sql": "SELECT no_such_column FROM customers", "explanation": "Lists."}),
+            json.dumps({"sql": "", "explanation": "That column isn't in this schema."}),
+        ]
+
+        response = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Show me all customers."},
+            headers=auth_header(ai_user),
+        )
+
+        # The database's complaint, not a 500 and not a cheerful empty result.
+        assert response.status_code == 400
+        assert "no_such_column" in response.json()["detail"]
+
+    def test_repair_is_recorded_in_the_audit_trail(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, db_session
+    ):
+        """
+        A query that needed a second attempt is invisible from the outside
+        once the corrected answer succeeds. It shouldn't be.
+        """
+        from app.models.audit_log import AuditLog
+        from app.models.query_execution import ExecutionStatus, QueryExecution
+
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+        fake_llm_server["state"].response_queue = [
+            json.dumps({"sql": "SELECT no_such_column FROM customers", "explanation": "Lists."}),
+            json.dumps({"sql": "SELECT id FROM customers", "explanation": "Lists."}),
+        ]
+
+        body = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Show me all customers."},
+            headers=auth_header(ai_user),
+        ).json()
+        assert body["status"] == "executed"
+
+        events = {
+            log.event_type: log
+            for log in db_session.query(AuditLog)
+            .filter(AuditLog.event_type.in_(["SQL_REPAIR_ATTEMPTED", "SQL_REPAIR_SUCCEEDED"]))
+            .all()
+        }
+        assert "SQL_REPAIR_ATTEMPTED" in events
+        assert events["SQL_REPAIR_ATTEMPTED"].event_metadata["failed_sql"] == (
+            "SELECT no_such_column FROM customers"
+        )
+        assert "SQL_REPAIR_SUCCEEDED" in events
+        assert events["SQL_REPAIR_SUCCEEDED"].event_metadata["attempts"] == 1
+
+        # Both attempts are in execution history -- the failure is not erased
+        # by the correction that followed it.
+        rows = (
+            db_session.query(QueryExecution)
+            .filter(QueryExecution.connection_id == uuid.UUID(conn_id))
+            .all()
+        )
+        statuses = {row.status for row in rows}
+        assert ExecutionStatus.ERROR in statuses
+        assert ExecutionStatus.SUCCESS in statuses
+
+    def test_a_failed_write_is_never_repaired(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server
+    ):
+        """
+        Confirming binds the caller's approval to one exact statement.
+        Substituting a corrected one afterwards would execute something they
+        never saw, so the write path has no repair at all -- it fails.
+        """
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+        fake_llm_server["state"].response_content = json.dumps(
+            {"sql": "DELETE FROM no_such_table WHERE id = 1", "explanation": "Removes a row."}
+        )
+
+        deferred = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Remove that row."},
+            headers=auth_header(ai_user),
+        ).json()
+        assert deferred["status"] == "confirmation_required"
+
+        calls_before = fake_llm_server["state"].request_count
+        response = client.post(
+            f"/ai/chat/{deferred['message_id']}/confirm", headers=auth_header(ai_user)
+        )
+
+        assert response.status_code == 400
+        # No second generation was even attempted.
+        assert fake_llm_server["state"].request_count == calls_before
+
+    def test_repair_can_be_switched_off(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, monkeypatch
+    ):
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "sql_repair_enabled", False)
+
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+        fake_llm_server["state"].response_content = json.dumps(
+            {"sql": "SELECT no_such_column FROM customers", "explanation": "Lists."}
+        )
+        calls_before = fake_llm_server["state"].request_count
+
+        response = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Show me all customers."},
+            headers=auth_header(ai_user),
+        )
+
+        assert response.status_code == 400
+        assert fake_llm_server["state"].request_count - calls_before == 1
+
+
 class TestOrchestrationPermissions:
     def test_powerless_user_cannot_chat(self, client, powerless_user, auth_header):
         response = client.post(

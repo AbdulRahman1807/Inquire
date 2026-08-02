@@ -125,6 +125,31 @@ class Settings(BaseSettings):
     )
 
     # ------------------------------------------------------------------
+    # Self-correction
+    # ------------------------------------------------------------------
+    sql_repair_enabled: bool = Field(
+        default=True,
+        alias="SQL_REPAIR_ENABLED",
+        description=(
+            "Whether a SELECT rejected by the database is sent back to the model "
+            "with the error for one corrected attempt. Applies to SELECT only -- "
+            "see OrchestrationService._is_repairable for why writes are excluded."
+        ),
+    )
+
+    sql_repair_max_attempts: int = Field(
+        default=1,
+        ge=0,
+        le=2,
+        alias="SQL_REPAIR_MAX_ATTEMPTS",
+        description=(
+            "How many corrected attempts a single failing SELECT may make. Each "
+            "one costs another LLM call and another execution, so this is capped "
+            "low deliberately: 0 disables repair as surely as the flag above."
+        ),
+    )
+
+    # ------------------------------------------------------------------
     # Convenience Properties
     # ------------------------------------------------------------------
     @property

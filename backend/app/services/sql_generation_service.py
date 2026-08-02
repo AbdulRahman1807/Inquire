@@ -35,6 +35,29 @@ class ChatResult:
     # would change, so the person confirming has something reviewable that
     # isn't SQL.
     preview: "WritePreview | None" = None
+    # Non-zero when the database rejected the first statement and the model
+    # was given the error to correct it. `sql`/`message_id` above are then
+    # the corrected attempt, and original_sql is what failed -- surfaced
+    # rather than hidden, because a query that needed a second try is worth
+    # a closer look at the answer it produced.
+    repair_attempts: int = 0
+    original_sql: str | None = None
+
+
+@dataclass
+class RepairResult:
+    """
+    A corrected statement, persisted as its own assistant turn.
+
+    Deliberately not a ChatResult: a repair has no status, no preview and no
+    execution of its own -- OrchestrationService owns all of that and folds
+    these fields into the ChatResult it is already holding.
+    """
+
+    message_id: UUID
+    sql: str
+    explanation: str
+    provider: str
 
 
 class SQLGenerationService:
@@ -105,6 +128,70 @@ class SQLGenerationService:
 
         return ChatResult(
             conversation_id=conversation.id,
+            message_id=assistant_message.id,
+            sql=result.sql,
+            explanation=result.explanation,
+            provider=provider_row.model,
+        )
+
+    def repair(
+        self,
+        *,
+        connection_id: UUID,
+        conversation_id: UUID,
+        question: str,
+        failed_sql: str,
+        db_error: str,
+        current_user: User,
+    ) -> RepairResult:
+        """
+        Ask the model to correct SQL the database rejected.
+
+        Re-runs the same authorization as chat(): the connection is
+        re-fetched through DatabaseConnectionService and the conversation
+        through ConversationService, so a repair cannot reach a connection
+        or a conversation the caller could not have reached on the first
+        pass. Cheap, and it means this method is safe to call from anywhere
+        rather than trusting its caller to have checked.
+
+        The correction is persisted as a *new* assistant message rather than
+        by overwriting the failed one. Two reasons, and the first is not
+        negotiable: QueryExecution.message_id is unique, and the failed
+        attempt already holds a record against the original message, so a
+        second execution under that id could not be written at all. The
+        second is that the conversation should show what actually happened.
+        The failed statement stays on the record either way.
+
+        No conversation history is passed to the prompt -- see
+        build_repair_prompt for why.
+        """
+        connection = self.database_connection_service.get_connection(
+            connection_id, current_user=current_user
+        )
+        conversation = self.conversation_service.get_conversation(
+            conversation_id, current_user=current_user
+        )
+
+        schema_context = self.context_service.build_schema_context(connection)
+        prompt = self.prompt_service.build_repair(
+            schema_context=schema_context,
+            question=question,
+            failed_sql=failed_sql,
+            db_error=db_error,
+        )
+
+        provider_row, runtime_provider = self.llm_service.get_active_runtime_provider()
+
+        try:
+            result = generate_sql(runtime_provider, prompt)
+        except (LLMProviderCallError, ResponseParseError) as exc:
+            raise SQLGenerationFailedError(str(exc)) from exc
+
+        assistant_message = self.conversation_service.add_assistant_message(
+            conversation, content=result.explanation, generated_sql=result.sql
+        )
+
+        return RepairResult(
             message_id=assistant_message.id,
             sql=result.sql,
             explanation=result.explanation,

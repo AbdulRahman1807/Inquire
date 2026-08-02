@@ -86,6 +86,39 @@ class ExecutionError(SQLRuntimeError):
         self.original = original
         super().__init__(message)
 
+    def diagnostic(self, *, max_chars: int = 1000) -> str:
+        """
+        The database's own error text, for feeding back to the model.
+
+        This is deliberately *less* sanitized than ``str(self)``. The
+        executor's _safe_message strips DETAIL/HINT/CONTEXT lines because
+        they name columns and constraints, and that is schema information
+        an API consumer has no business receiving. But those lines are
+        precisely what makes a statement repairable -- Postgres answering
+        `column "custmer_id" does not exist` with `HINT: Perhaps you meant
+        "customer_id"` has already done the work.
+
+        Sending them to the model leaks nothing the model does not have:
+        the repair prompt carries the full schema context anyway, so a hint
+        naming a real column tells it nothing new. That equivalence is the
+        whole justification for this method, and it is why the result must
+        go to the model and *never* into an API response or an audit row --
+        audit records keep ``str(self)``.
+
+        Truncated because a stack of nested-exception text can run to
+        kilobytes, and every one of them is a token paid for on the retry.
+        """
+        if self.original is None:
+            return str(self)
+
+        # __cause__ is the DBAPI error itself (psycopg's), which carries the
+        # DETAIL/HINT lines. The SQLAlchemy wrapper around it appends
+        # "[SQL: ...] [parameters: ...]" -- the model's own statement echoed
+        # back, which the prompt already includes verbatim.
+        raw = str(getattr(self.original, "__cause__", None) or self.original)
+        collapsed = " ".join(raw.split())
+        return collapsed[:max_chars]
+
 
 class SyntaxExecutionError(ExecutionError):
     """
