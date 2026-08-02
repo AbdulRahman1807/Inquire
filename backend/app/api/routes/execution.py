@@ -42,7 +42,9 @@ from app.services.rbac_service import RBACService
 from app.runtime.exceptions import (
     ConfirmationTokenError,
     ExecutionError,
+    UnsupportedOperationError,
     ExecutionTimeoutError,
+    LockContentionError,
     InsufficientRuntimePermissionsError,
     SQLValidationError,
 )
@@ -113,6 +115,11 @@ def execute_sql(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except MessageAlreadyExecutedError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    # 409, not 400 or 500: the SQL was valid and the database is healthy;
+    # another transaction simply held the rows. Retrying is the remedy,
+    # which is what this status tells a client.
+    except LockContentionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ExecutionTimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail=str(exc)) from exc
     except ExecutionError as exc:
@@ -155,6 +162,16 @@ def explain_sql(
         ) from exc
     except InsufficientRuntimePermissionsError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    # 501, not 400: the caller's SQL is fine, this database just has no
+    # EXPLAIN form that can prefix a statement. Blaming their input would
+    # send them rewriting a query that was never the problem.
+    except UnsupportedOperationError as exc:
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
+    # 409, not 400 or 500: the SQL was valid and the database is healthy;
+    # another transaction simply held the rows. Retrying is the remedy,
+    # which is what this status tells a client.
+    except LockContentionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ExecutionTimeoutError as exc:
         raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail=str(exc)) from exc
     except ExecutionError as exc:

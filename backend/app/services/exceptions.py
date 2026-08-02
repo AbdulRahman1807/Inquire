@@ -45,8 +45,27 @@ class DatabaseConnectionAccessDeniedError(Exception):
     """Raised when a non-owner, non-superuser tries to access someone else's connection."""
 
 
-class UnsupportedDialectError(Exception):
-    """Raised when a connector has not been implemented yet for a given dialect."""
+class DatabaseUnreachableError(Exception):
+    """
+    Raised when a supported target database could not be contacted.
+
+    Distinct from UnsupportedDialectError, which means "we do not speak this
+    database". This means "we do speak it, and it did not answer" -- an
+    outage, wrong host or port, firewall, or bad credentials. The caller can
+    act on that; a 500 would tell them the fault was ours.
+
+    The message deliberately carries host and port but never the exception's
+    own string, which on a connection failure includes the DSN and therefore
+    the password.
+    """
+
+
+#: Re-exported, not redefined. The supported-database list belongs to
+#: app/runtime/dialects, and having a second class of the same name here
+#: would let the connector layer and the execution layer disagree about
+#: what "supported" means. Route handlers importing it from this module
+#: keep working unchanged.
+from app.runtime.exceptions import UnsupportedDialectError  # noqa: E402, F401
 
 
 class SchemaSnapshotNotFoundError(Exception):

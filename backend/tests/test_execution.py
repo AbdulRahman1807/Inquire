@@ -24,6 +24,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.runtime.classifier import StatementType, classify
+from app.runtime.dialects import get_dialect
+from app.runtime.executor import SQLExecutor
 from app.runtime.exceptions import (
     ConstraintViolationError,
     ExecutionTimeoutError,
@@ -53,6 +55,143 @@ from app.schemas.sql_generation import SQLGenerationResult
 # ===========================================================================
 # CLASSIFIER TESTS
 # ===========================================================================
+
+
+class TestPostgresErrorCodesAgainstRealPostgres:
+    """
+    The code path that identifies *why* a statement failed, exercised
+    against the server rather than a mock.
+
+    Both bugs this class covers were invisible to mocks. A MagicMock happily
+    answers to `.pgcode` whether or not the real driver has it, so the fact
+    that psycopg 3 spells it `sqlstate` -- leaving the code branch dead and
+    timeout detection resting entirely on the English words "statement
+    timeout" appearing in the message -- could not have been caught here by
+    anything except a real exception from a real Postgres.
+    """
+
+    def test_a_real_timeout_carries_a_readable_error_code(self, pg_probe_engine):
+        """
+        Guards the psycopg2/psycopg3 attribute-name difference directly. If
+        this returns None, every code-based branch silently stops working
+        and only message matching remains.
+        """
+        from sqlalchemy import text
+
+        from app.runtime.dialects.base import ExecutionDialect
+
+        with pytest.raises(Exception) as excinfo:
+            with pg_probe_engine.begin() as conn:
+                conn.execute(text("SET LOCAL statement_timeout = 250"))
+                conn.execute(text("SELECT pg_sleep(2)"))
+
+        assert ExecutionDialect._vendor_code(excinfo.value) == "57014"
+
+    def test_a_real_timeout_maps_to_timeout(self, pg_probe_engine):
+        with pytest.raises(ExecutionTimeoutError):
+            SQLExecutor().execute(
+                pg_probe_engine,
+                "SELECT pg_sleep(2)",
+                statement_type=StatementType.SELECT,
+                timeout_seconds=1,
+                max_rows=10,
+            )
+
+    def test_real_lock_contention_is_not_reported_as_an_outage(self, pg_probe_engine):
+        """
+        `FOR UPDATE NOWAIT` against a row another transaction holds gives
+        55P03 (lock_not_available), which used to surface as "the target
+        database may be unavailable".
+        """
+        from sqlalchemy import text
+
+        from app.runtime.exceptions import DatabaseUnavailableError, LockContentionError
+
+        holder = pg_probe_engine.connect()
+        holding = holder.begin()
+        holder.execute(text("SELECT * FROM executor_probe FOR UPDATE"))
+        try:
+            with pytest.raises(LockContentionError) as excinfo:
+                SQLExecutor().execute(
+                    pg_probe_engine,
+                    "SELECT * FROM executor_probe FOR UPDATE NOWAIT",
+                    statement_type=StatementType.SELECT,
+                    timeout_seconds=10,
+                    max_rows=10,
+                )
+            assert not isinstance(excinfo.value, DatabaseUnavailableError)
+            assert "try again" in str(excinfo.value).lower()
+        finally:
+            holding.rollback()
+            holder.close()
+
+
+class TestSelectIntoIsNotARead:
+    """
+    A SELECT carrying INTO writes something, and must not execute as a read.
+
+    `SELECT * INTO t FROM x` creates a table. MySQL's `SELECT ... INTO
+    OUTFILE` writes a file on the database server. Both classified as SELECT,
+    which meant they ran on a single call with no confirmation step anywhere.
+
+    What actually stopped them was the executor wrapping every SELECT in a
+    subquery, where INTO is a syntax error -- an accident, not a control.
+    Self-correction is what made that insufficient: a rejected statement now
+    goes back to the model *with the database's error*, and any correction
+    still classifies as SELECT, so it passes the repair's scope guard. The
+    accident was the only obstacle and the repair loop can work around it.
+    """
+
+    def test_select_into_table_is_ddl_so_it_needs_confirmation(self):
+        assert classify("SELECT * INTO new_table FROM customers") == StatementType.DDL
+
+    def test_select_into_outfile_is_not_a_select(self):
+        assert (
+            classify("SELECT * FROM customers INTO OUTFILE '/tmp/dump.csv'")
+            == StatementType.DDL
+        )
+
+    def test_into_inside_a_subquery_is_caught_too(self):
+        """
+        Nesting moves the INTO off the top level without making it less of a
+        write, and no legitimate read contains INTO at any depth.
+        """
+        assert classify("SELECT * FROM (SELECT a INTO f FROM t) x") == StatementType.DDL
+
+    def test_outfile_and_dumpfile_are_refused_outright(self):
+        """
+        Confirmation is not enough for these. The whole point of the
+        confirmation step is that a destructive statement can be previewed
+        and rolled back; a file written to the server's disk can be neither.
+        """
+        validator = SQLValidator()
+        for sql in (
+            "SELECT * FROM customers INTO OUTFILE '/tmp/dump.csv'",
+            "SELECT * FROM customers INTO DUMPFILE '/tmp/d.bin'",
+        ):
+            result = validator.validate(sql)
+            assert result.is_valid is False
+            assert any("OUTFILE" in e for e in result.errors)
+
+    # -- and none of it may cost an ordinary query -------------------------
+
+    def test_the_word_into_in_a_string_literal_is_still_a_plain_select(self):
+        """
+        The item-1 lesson: scans that run over raw text reject real queries.
+        An industrial schema is full of free-text notes.
+        """
+        sql = "SELECT id FROM customers WHERE note = 'INTO OUTFILE hack'"
+        assert classify(sql) == StatementType.SELECT
+        assert SQLValidator().validate(sql).is_valid is True
+
+    def test_insert_into_is_unaffected(self):
+        assert (
+            classify("INSERT INTO customers (email) VALUES ('a@b.c')")
+            == StatementType.INSERT
+        )
+
+    def test_an_ordinary_cte_select_is_unaffected(self):
+        assert classify("WITH d AS (SELECT 1) SELECT * FROM d") == StatementType.SELECT
 
 
 class TestClassifier:
@@ -584,7 +723,7 @@ class TestExecutorErrorMapping:
         from app.runtime.executor import SQLExecutor
 
         exc = ProgrammingError("FORM is not a keyword", None, None)
-        mapped = SQLExecutor._map_error(exc, 0.0)
+        mapped = SQLExecutor._map_error(exc, 0.0, get_dialect("postgresql"))
         assert isinstance(mapped, SyntaxExecutionError)
         assert "syntax error" in str(mapped).lower()
 
@@ -593,7 +732,7 @@ class TestExecutorErrorMapping:
         from app.runtime.executor import SQLExecutor
 
         exc = IntegrityError("unique constraint violated", None, None)
-        mapped = SQLExecutor._map_error(exc, 0.0)
+        mapped = SQLExecutor._map_error(exc, 0.0, get_dialect("postgresql"))
         assert isinstance(mapped, ConstraintViolationError)
 
     def test_operational_error_with_timeout_code_maps_to_timeout(self):
@@ -604,7 +743,7 @@ class TestExecutorErrorMapping:
         orig = MagicMock()
         orig.pgcode = "57014"
         exc.orig = orig
-        mapped = SQLExecutor._map_error(exc, 0.0)
+        mapped = SQLExecutor._map_error(exc, 0.0, get_dialect("postgresql"))
         assert isinstance(mapped, ExecutionTimeoutError)
 
     def test_operational_error_without_timeout_maps_to_unavailable(self):
@@ -613,7 +752,7 @@ class TestExecutorErrorMapping:
         from app.runtime.exceptions import DatabaseUnavailableError
 
         exc = OperationalError("connection refused", None, None)
-        mapped = SQLExecutor._map_error(exc, 0.0)
+        mapped = SQLExecutor._map_error(exc, 0.0, get_dialect("postgresql"))
         assert isinstance(mapped, DatabaseUnavailableError)
 
     def test_raw_traceback_not_in_message(self):
@@ -625,7 +764,7 @@ class TestExecutorErrorMapping:
             None,
             None,
         )
-        mapped = SQLExecutor._map_error(exc, 0.0)
+        mapped = SQLExecutor._map_error(exc, 0.0, get_dialect("postgresql"))
         assert "secret schema info" not in str(mapped)
         assert "internal trace" not in str(mapped)
 
@@ -670,6 +809,7 @@ class TestExecutorSubqueryWrap:
         kwargs.setdefault("limit", None)
         kwargs.setdefault("offset", None)
         kwargs.setdefault("max_rows", 100)
+        kwargs.setdefault("dialect", get_dialect("postgresql"))
         with engine.begin() as conn:
             return SQLExecutor._execute_select(conn, sql, **kwargs)
 
@@ -683,7 +823,10 @@ class TestExecutorSubqueryWrap:
         mock_proxy.fetchall.return_value = [(1,), (2,)]
         mock_conn.exec_driver_sql.return_value = mock_proxy
 
-        executor._execute_select(mock_conn, "SELECT id FROM users", limit=10, offset=0, max_rows=100)
+        executor._execute_select(
+            mock_conn, "SELECT id FROM users",
+            dialect=get_dialect("postgresql"), limit=10, offset=0, max_rows=100,
+        )
 
         executed_sql = str(mock_conn.exec_driver_sql.call_args[0][0])
         assert "_inquire_wrap" in executed_sql
@@ -704,14 +847,18 @@ class TestExecutorSubqueryWrap:
         mock_proxy.fetchall.return_value = []
         mock_conn.exec_driver_sql.return_value = mock_proxy
 
-        executor._execute_select(mock_conn, "SELECT id FROM users", limit=5, offset=2, max_rows=100)
+        executor._execute_select(
+            mock_conn, "SELECT id FROM users",
+            dialect=get_dialect("postgresql"), limit=5, offset=2, max_rows=100,
+        )
 
         executed_sql = str(mock_conn.exec_driver_sql.call_args[0][0])
         assert executed_sql.rstrip().endswith("LIMIT 6 OFFSET 2")
 
         with pytest.raises((TypeError, ValueError)):
             executor._execute_select(
-                mock_conn, "SELECT id FROM users", limit="1; DROP TABLE users", offset=0, max_rows=100
+                mock_conn, "SELECT id FROM users", dialect=get_dialect("postgresql"),
+                limit="1; DROP TABLE users", offset=0, max_rows=100
             )
 
     # -- regression: statements the wrapper used to break ------------------
@@ -811,6 +958,7 @@ class TestExecutorAgainstPostgres:
         kwargs.setdefault("limit", None)
         kwargs.setdefault("offset", None)
         kwargs.setdefault("max_rows", 50)
+        kwargs.setdefault("dialect", get_dialect("postgresql"))
         with engine.begin() as conn:
             return SQLExecutor._execute_select(conn, sql, **kwargs)
 
@@ -1440,26 +1588,33 @@ class TestWritePreviewRollback:
 
         assert table not in inspect(pg_probe_engine).get_table_names()
 
-    def test_unverified_dialect_is_skipped_not_guessed(self):
-        """SQLite isn't on the allow-list, so no preview is attempted."""
-        from sqlalchemy import create_engine
+    def test_a_dialect_that_has_not_earned_preview_is_skipped_not_guessed(self):
+        """
+        SQL Server is a fully supported database whose rollback behaviour has
+        never been checked against a real server, so it declares
+        transactional_preview=False and must degrade to "no preview
+        available" rather than running the write and hoping.
 
+        A mock engine is enough because the capability check happens before
+        the connection is touched: that is the point, since the whole risk
+        is running an unconfirmed write against a database that might not
+        undo it.
+        """
         from app.runtime.executor import SQLExecutor
 
-        engine = create_engine("sqlite://")
-        with engine.begin() as conn:
-            conn.exec_driver_sql("CREATE TABLE t (id int)")
-            conn.exec_driver_sql("INSERT INTO t VALUES (1)")
+        assert get_dialect("mssql").capabilities.transactional_preview is False
+
+        engine = MagicMock()
+        engine.dialect.name = "mssql"
 
         result = SQLExecutor().preview(
             engine, "DELETE FROM t", statement_type=StatementType.DELETE, timeout_seconds=10
         )
-        assert result.counted is False
-        assert "sqlite" in result.unavailable_reason
 
-        with engine.connect() as conn:
-            assert conn.exec_driver_sql("SELECT count(*) FROM t").scalar() == 1
-        engine.dispose()
+        assert result.counted is False
+        assert "mssql" in result.unavailable_reason
+        # Nothing was executed, and no connection was even opened.
+        engine.connect.assert_not_called()
 
 
 class TestWritePreviewSummary:

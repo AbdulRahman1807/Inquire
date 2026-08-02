@@ -34,10 +34,13 @@ Design decisions:
   LIMIT/OFFSET are int()-coerced before interpolation and never carry caller
   text, the same reasoning _apply_timeout() relies on.
 
-- Timeouts use PostgreSQL's ``SET LOCAL statement_timeout`` mechanism.
-  For non-PostgreSQL dialects, the timeout parameter is ignored gracefully
-  (the executor checks engine.dialect.name). Future dialects can override
-  this behaviour by extending _apply_timeout().
+- Everything database-specific lives in app/runtime/dialects, not here.
+  Timeouts, pagination syntax, EXPLAIN syntax and vendor error codes differ
+  per database, and this module used to carry four `if dialect.name ==
+  "postgresql"` branches for them -- which is how MySQL ended up with no
+  statement timeout at all while looking supported. A dialect now also
+  *declares* what it can guarantee (see DialectCapabilities), so preview()
+  and explain() ask about capability instead of testing for a name.
 
 - Row cap: if the result set exceeds max_rows, rows are truncated and
   ``truncated=True`` is set on the result. This protects against accidental
@@ -53,48 +56,29 @@ from uuid import UUID
 
 import sqlparse
 from sqlparse.tokens import Comment, Punctuation
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import (
     IntegrityError,
     OperationalError,
     ProgrammingError,
     SQLAlchemyError,
-    StatementError,
 )
 
 from app.runtime.classifier import StatementType, target_table
+from app.runtime.dialects import ExecutionDialect, for_engine
 from app.runtime.exceptions import (
     ConstraintViolationError,
     DatabaseUnavailableError,
-    ExecutionTimeoutError,
     SyntaxExecutionError,
     UnknownExecutionError,
+    UnsupportedOperationError,
 )
 from app.runtime.models import ExplainResult, PreviewResult, RawExecutionResult
-
-# Postgres error code for query cancellation / statement timeout
-_PG_TIMEOUT_CODES = {"57014", "57P01"}
 
 # DBAPI paramstyles in which a bare '%' in the statement text is read as the
 # start of a parameter placeholder (psycopg, pymysql). qmark/named styles
 # (pyodbc, sqlite3) leave '%' alone.
 _PERCENT_PARAMSTYLES = frozenset({"format", "pyformat"})
-
-# Dialects on which preview() is allowed to run a write and roll it back.
-#
-# Intentionally an allow-list, not a deny-list. A preview that fails to roll
-# back applies a change the user explicitly has not confirmed yet, so the
-# cost of wrongly including a dialect is far higher than the cost of
-# wrongly excluding one -- an excluded dialect just degrades to "no preview
-# available", which is honest and harmless.
-#
-# To add one, verify on that database that: DML inside an explicit
-# transaction rolls back fully for its default storage engine (MySQL's
-# MyISAM tables do not), and that no statement in the DML set implicitly
-# commits. Then add it here and add a rollback test alongside the Postgres
-# ones in tests/test_execution.py.
-_PREVIEWABLE_DIALECTS = frozenset({"postgresql"})
 
 
 class SQLExecutor:
@@ -132,8 +116,13 @@ class SQLExecutor:
         statement_type:
             Classification result from ``classify(sql)``.
         timeout_seconds:
-            Maximum allowed execution time. Translated to ``statement_timeout``
-            for PostgreSQL; silently ignored for other dialects.
+            Maximum allowed execution time, applied by whatever mechanism
+            the target database provides. Databases differ in what they can
+            bound -- PostgreSQL bounds every statement, MySQL only reads,
+            SQL Server nothing server-side -- so callers that depend on a
+            write being time-limited must check
+            ``for_engine(engine).capabilities.bounds_writes`` rather than
+            assume passing this argument was enough.
         max_rows:
             Hard cap on returned rows. Results exceeding this are truncated.
         limit / offset:
@@ -141,15 +130,17 @@ class SQLExecutor:
             wrapping — original SQL is never modified.
         """
         start = time.monotonic()
+        dialect = for_engine(engine)
 
         try:
             with engine.begin() as conn:
-                self._apply_timeout(conn, engine, timeout_seconds)
+                dialect.apply_timeout(conn, timeout_seconds)
 
                 if statement_type == StatementType.SELECT:
                     result = self._execute_select(
                         conn,
                         sql,
+                        dialect=dialect,
                         limit=limit,
                         offset=offset,
                         max_rows=max_rows,
@@ -168,7 +159,7 @@ class SQLExecutor:
 
         except SQLAlchemyError as exc:
             elapsed_ms = round((time.monotonic() - start) * 1000, 2)
-            raise self._map_error(exc, elapsed_ms) from exc
+            raise self._map_error(exc, elapsed_ms, dialect) from exc
 
     def explain(
         self,
@@ -182,14 +173,25 @@ class SQLExecutor:
         Run EXPLAIN [ANALYZE] against *sql* and return the plan rows.
 
         Does not persist history (the service layer handles that).
+
+        Raises UnsupportedOperationError on a database with no EXPLAIN form
+        that can prefix a statement -- SQL Server's SET SHOWPLAN_XML ON is a
+        connection mode rather than a prefix, and Oracle's EXPLAIN PLAN FOR
+        writes to a table instead of returning rows. Both are honest "not
+        available here" answers rather than syntax errors from the database.
         """
-        explain_prefix = "EXPLAIN (FORMAT JSON, ANALYZE)" if analyze else "EXPLAIN (FORMAT JSON)"
-        explain_sql = f"{explain_prefix} {sql}"
+        dialect = for_engine(engine)
+        if not dialect.capabilities.explain:
+            raise UnsupportedOperationError(
+                f"EXPLAIN is not available for '{dialect.name}' connections."
+            )
+
+        explain_sql = dialect.explain_statement(sql, analyze=analyze)
 
         start = time.monotonic()
         try:
             with engine.begin() as conn:
-                self._apply_timeout(conn, engine, timeout_seconds)
+                dialect.apply_timeout(conn, timeout_seconds)
                 # exec_driver_sql for the same reason as _execute_select:
                 # the wrapped statement is the model's SQL and must not have
                 # its colons reinterpreted as bind parameters.
@@ -208,7 +210,7 @@ class SQLExecutor:
 
         except SQLAlchemyError as exc:
             elapsed_ms = round((time.monotonic() - start) * 1000, 2)
-            raise self._map_error(exc, elapsed_ms) from exc
+            raise self._map_error(exc, elapsed_ms, dialect) from exc
 
     def preview(
         self,
@@ -236,8 +238,10 @@ class SQLExecutor:
         1. DDL is never previewed. On MySQL (and others) DDL implicitly
            commits, which would apply the change the user hasn't confirmed
            yet -- the exact catastrophe this feature exists to prevent.
-        2. Only dialects known to roll back DML are previewed at all; see
-           _PREVIEWABLE_DIALECTS.
+        2. Only databases that have *declared* transactional_preview are
+           previewed at all, and that capability defaults to False for every
+           dialect that has not earned it against a real server. See
+           DialectCapabilities.transactional_preview.
         3. The transaction is opened explicitly and rolled back in a
            `finally`. `conn.begin()` is NOT used as a context manager,
            because that commits on success.
@@ -269,11 +273,11 @@ class SQLExecutor:
                 unavailable_reason="SELECT does not change anything, so there is nothing to preview."
             )
 
-        dialect_name = engine.dialect.name
-        if dialect_name not in _PREVIEWABLE_DIALECTS:
+        dialect = for_engine(engine)
+        if not dialect.capabilities.transactional_preview:
             return PreviewResult(
                 unavailable_reason=(
-                    f"Preview is not enabled for '{dialect_name}' connections, because "
+                    f"Preview is not enabled for '{engine.dialect.name}' connections, because "
                     "rolling the statement back has not been verified on that database."
                 )
             )
@@ -282,9 +286,26 @@ class SQLExecutor:
         table = target_table(sql)
 
         with engine.connect() as conn:
+            # Asked before a transaction is opened and before anything runs,
+            # because on some databases rollback is a property of the table
+            # rather than the server -- a MyISAM table would keep the change
+            # this method exists to avoid making. Any uncertainty blocks.
+            blocker = dialect.preview_blocker(conn, table=table)
+            if blocker is not None:
+                return PreviewResult(target_table=table, unavailable_reason=blocker)
+
+            # A blocker that queried the database (MySQL asks information_schema
+            # for the target's storage engine) left an autobegun transaction
+            # behind, and conn.begin() below raises rather than nesting into
+            # it. Discarding it here keeps the write in a transaction this
+            # method opened and can therefore be certain it rolls back --
+            # which is the one thing preview() must never get wrong. A no-op
+            # when the dialect asked nothing.
+            conn.rollback()
+
             transaction = conn.begin()
             try:
-                self._apply_timeout(conn, engine, timeout_seconds)
+                dialect.apply_timeout(conn, timeout_seconds)
                 proxy = conn.exec_driver_sql(self._escape_driver_placeholders(conn, sql))
                 rows_affected = proxy.rowcount if proxy.rowcount >= 0 else 0
                 elapsed_ms = round((time.monotonic() - start) * 1000, 2)
@@ -296,7 +317,9 @@ class SQLExecutor:
             except SQLAlchemyError as exc:
                 # A statement that fails here would have failed on execute
                 # too. Surfacing that now is the point, not a shortcoming.
-                mapped = self._map_error(exc, round((time.monotonic() - start) * 1000, 2))
+                mapped = self._map_error(
+                    exc, round((time.monotonic() - start) * 1000, 2), dialect
+                )
                 return PreviewResult(target_table=table, error=str(mapped))
             finally:
                 transaction.rollback()
@@ -306,27 +329,11 @@ class SQLExecutor:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _apply_timeout(conn, engine: Engine, timeout_seconds: int) -> None:
-        """
-        Apply a statement-level timeout for the current transaction.
-
-        Only implemented for PostgreSQL. Other dialects log a no-op.
-
-        PostgreSQL's SET/SET LOCAL commands do not accept bind parameters
-        (`SET LOCAL statement_timeout = $1` is a syntax error) -- the value
-        must be interpolated directly. This is safe here: timeout_ms is
-        always an internally-computed int (timeout_seconds is validated as
-        1-300 by ExecuteRequest/ExplainRequest), never raw user text.
-        """
-        if engine.dialect.name == "postgresql":
-            timeout_ms = int(timeout_seconds) * 1000
-            conn.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
-
-    @staticmethod
     def _execute_select(
         conn,
         sql: str,
         *,
+        dialect: ExecutionDialect,
         limit: int | None,
         offset: int | None,
         max_rows: int,
@@ -334,27 +341,26 @@ class SQLExecutor:
         """
         Execute a SELECT using subquery-wrapped pagination.
 
-        The original SQL is placed inside a subquery, on its own line:
-            SELECT * FROM (
-            <original>
-            ) AS _inquire_wrap LIMIT <n> OFFSET <n>
+        The original SQL is placed inside a subquery on its own line, and
+        the wrapping syntax comes from the dialect -- LIMIT/OFFSET on most
+        databases, TOP or OFFSET/FETCH on SQL Server, FETCH NEXT on Oracle.
 
         See the module docstring for why the newlines are load-bearing and
         why this goes through exec_driver_sql() rather than text().
+
+        One extra row is requested beyond the caller's limit. That is how
+        truncation is detected: getting it back means more rows existed, and
+        it is dropped before anything is returned.
         """
         effective_limit = min(limit or max_rows, max_rows)
         effective_offset = offset or 0
 
         inner_sql = SQLExecutor._strip_trailing_terminator(sql)
 
-        # int() is the whole guard here: these two values are the only
-        # things interpolated, and neither can carry caller text.
-        row_budget = int(effective_limit) + 1
-        skip = int(effective_offset)
-
-        wrapped = (
-            f"SELECT * FROM (\n{inner_sql}\n) AS _inquire_wrap "
-            f"LIMIT {row_budget} OFFSET {skip}"
+        wrapped = dialect.paginate(
+            inner_sql,
+            limit=int(effective_limit) + 1,
+            offset=int(effective_offset),
         )
         proxy = conn.exec_driver_sql(SQLExecutor._escape_driver_placeholders(conn, wrapped))
         raw_rows = proxy.fetchall()
@@ -468,28 +474,31 @@ class SQLExecutor:
         return value
 
     @staticmethod
-    def _map_error(exc: SQLAlchemyError, execution_time_ms: float):  # noqa: ARG004
+    def _map_error(
+        exc: SQLAlchemyError,
+        execution_time_ms: float,  # noqa: ARG004
+        dialect: ExecutionDialect,
+    ):
         """
         Translate a raw SQLAlchemy exception into a typed ExecutionError subclass.
 
         Raw psycopg tracebacks are never re-raised or stored.
+
+        The dialect gets first refusal, because the conditions that matter
+        most cannot be told apart from the SQLAlchemy exception class alone.
+        A statement timeout arrives as an ordinary OperationalError and is
+        identifiable only by a vendor error code -- pgcode 57014 on
+        PostgreSQL, errno 3024 on MySQL. Without that first pass a timeout
+        falls through to "the database may be unavailable", sending an
+        operator to check the network for a query that merely ran too long.
         """
         message = str(exc.__cause__ or exc)
 
-        # PostgreSQL timeout: OperationalError with pgcode 57014
+        dialect_mapped = dialect.map_error(exc, message)
+        if dialect_mapped is not None:
+            return dialect_mapped
+
         if isinstance(exc, OperationalError):
-            pgcode = getattr(getattr(exc, "orig", None), "pgcode", None)
-            if pgcode in _PG_TIMEOUT_CODES or "statement timeout" in message.lower():
-                return ExecutionTimeoutError(
-                    "Query timed out — the statement exceeded the maximum allowed execution time",
-                    original=exc,
-                )
-            # Check for "canceling statement due to conflict" too
-            if "canceling statement" in message.lower():
-                return ExecutionTimeoutError(
-                    "Query was cancelled by the database",
-                    original=exc,
-                )
             return DatabaseUnavailableError(
                 "Database connection error — the target database may be unavailable",
                 original=exc,

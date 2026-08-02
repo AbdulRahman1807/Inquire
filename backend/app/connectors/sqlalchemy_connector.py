@@ -14,6 +14,7 @@ from app.connectors.base import (
     SchemaMetadata,
     TableMetadata,
 )
+from app.runtime.dialects import get_dialect
 
 
 class SQLAlchemyConnector(BaseConnector):
@@ -68,11 +69,27 @@ class SQLAlchemyConnector(BaseConnector):
         """
         return [name for name in inspector.get_schema_names() if name not in self._excluded_schemas()]
 
+    #: Seconds to allow for establishing a connection, as opposed to running
+    #: a statement once connected (that bound is the executor's, and differs
+    #: per database -- see app/runtime/dialects).
+    connect_timeout_seconds: int = 5
+
     def _create_engine(self) -> Engine:
+        # The keyword differs per driver and an unrecognised one is a hard
+        # connect failure rather than a warning: psycopg and pymysql take
+        # `connect_timeout`, pyodbc takes `timeout`. Hardcoding libpq's
+        # spelling here meant SQL Server connections could not be opened at
+        # all. The dialect owns that difference.
+        #
+        # `driver` is a SQLAlchemy "dialect+dbapi" string ("mssql+pyodbc"),
+        # and the dialect registry is keyed on the dialect half of it.
+        dialect = get_dialect(self.driver.split("+")[0])
         return create_engine(
             self._build_url(),
             pool_pre_ping=True,
-            connect_args={"connect_timeout": 5},
+            connect_args=dialect.connect_args(
+                connect_timeout_seconds=self.connect_timeout_seconds
+            ),
         )
 
     def test_connection(self) -> ConnectionTestResult:

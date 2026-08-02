@@ -141,6 +141,29 @@ class DatabaseUnavailableError(ExecutionError):
     """
 
 
+class LockContentionError(ExecutionError):
+    """
+    The statement lost a fight with another transaction over the same rows.
+
+    Covers lock-wait timeouts, deadlocks and serialization failures. All
+    arrive as an ordinary OperationalError and used to fall through to
+    DatabaseUnavailableError -- telling an operator their database might be
+    down when it was busy, which sends them to check the network for a
+    contended row. On a plant database with concurrent writers this is a
+    routine event, not an outage.
+
+    Distinct from ExecutionTimeoutError because the remedy differs: a
+    statement that exceeded its time limit was too expensive and should be
+    narrowed, while this one was fine and simply needs running again once
+    the other transaction finishes.
+
+    Deliberately not repairable by self-correction. The SQL was never the
+    problem, so regenerating it would spend an LLM call to produce the same
+    statement -- see OrchestrationService._is_repairable, which fires only
+    on SyntaxExecutionError.
+    """
+
+
 class ExecutionTimeoutError(ExecutionError):
     """
     The query exceeded the configured statement timeout.
@@ -152,4 +175,38 @@ class ExecutionTimeoutError(ExecutionError):
 class UnknownExecutionError(ExecutionError):
     """
     Catch-all for database errors that don't map to a specific category.
+    """
+
+
+class UnsupportedDialectError(SQLRuntimeError):
+    """
+    The database is not one this system supports.
+
+    Support here means a hand-written dialect whose capabilities have been
+    checked against a real server of that database -- not "SQLAlchemy has a
+    driver for it". The two are very different claims, and only the second
+    one is free.
+
+    Refusing is the point. An earlier design fell back to a generic
+    least-common-denominator implementation for anything unrecognised, on
+    the reasoning that a working query beats a rejection. But a connection
+    that succeeds is read by everyone downstream as a connection this system
+    stands behind, and the whole failure this subsystem was built to correct
+    was a database that *looked* supported while silently lacking
+    runaway-query control. A clear refusal is a better answer than a
+    half-guarantee nobody asked for.
+    """
+
+
+class UnsupportedOperationError(SQLRuntimeError):
+    """
+    The target database has no equivalent of the requested operation.
+
+    Not an ExecutionError: nothing was sent to the database and nothing
+    failed there. This is the runtime declining up front, because the
+    dialect declared it cannot do this -- SQL Server has no EXPLAIN that can
+    prefix a statement, Oracle's writes its plan to a table rather than
+    returning it. Saying so plainly beats sending syntax the database will
+    reject and reporting the resulting parse error as if the user's SQL were
+    at fault.
     """

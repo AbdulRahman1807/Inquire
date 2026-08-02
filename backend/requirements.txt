@@ -4,8 +4,21 @@ gunicorn==23.0.0
 
 SQLAlchemy==2.0.51
 alembic==1.18.5
+# Target-database drivers, one per supported dialect (app/runtime/dialects).
+# psycopg also drives the platform's own metadata database.
 psycopg[binary]==3.3.4
 PyMySQL==1.1.2
+# Thin mode by default, so no Oracle Instant Client is needed on the host.
+oracledb==3.4.0
+#
+# SQL Server is the one dialect pip cannot fully provision. pyodbc is only a
+# bridge to Microsoft's ODBC driver, which is a system package:
+#     macOS:  brew tap microsoft/mssql-release && brew install msodbcsql18
+#     Debian: https://learn.microsoft.com/sql/connect/odbc/linux-mac/
+# It is left commented out so a host without that driver can still install
+# this file; uncomment it once the driver is present. A connection attempt
+# without either surfaces as a clean UnsupportedDialectError, not a 500.
+# pyodbc==5.2.0
 
 pydantic==2.13.4
 pydantic-settings==2.14.2

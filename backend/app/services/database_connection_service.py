@@ -9,9 +9,12 @@ from app.models.user import User
 from app.repositories.database_connection_repository import DatabaseConnectionRepository
 from app.schemas.database_connection import DatabaseConnectionCreate, DatabaseConnectionUpdate
 from app.services.connection_access import authorize_connection_access
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.services.exceptions import (
     DatabaseConnectionAlreadyExistsError,
     DatabaseConnectionNotFoundError,
+    DatabaseUnreachableError,
     UnsupportedDialectError,
 )
 
@@ -144,24 +147,40 @@ class DatabaseConnectionService:
             password=decrypt(connection.encrypted_password),
             ssl_mode=connection.ssl_mode,
         )
-        try:
-            return get_connector(connection.dialect, params)
-        except NotImplementedError as exc:
-            raise UnsupportedDialectError(str(exc)) from exc
+        # get_connector raises UnsupportedDialectError itself -- the same
+        # class this module imports -- so it needs no translation here.
+        return get_connector(connection.dialect, params)
 
     @staticmethod
     def _run_connector(fn, connection: DatabaseConnection):
         """
-        Run a connector method, translating a missing DBAPI driver (e.g.
-        `pymysql` not installed for a MySQL connection) into the same clean
-        UnsupportedDialectError as an unregistered dialect, instead of a raw
-        ImportError bubbling up as a 500.
+        Run a connector method, translating the two ways it can fail through
+        no fault of the caller's into clean domain errors rather than a 500.
+
+        A missing DBAPI driver (`pymysql` absent for a MySQL connection)
+        becomes the same UnsupportedDialectError as an unregistered dialect.
+
+        An unreachable server becomes DatabaseUnreachableError. That path
+        went unhandled for a long time because the only dialect anyone
+        tested it with was one whose connector did not exist, so it failed
+        earlier with a different error -- meaning `POST /refresh` against
+        *any* database that happened to be down returned a 500 blaming this
+        service for the target's outage.
         """
         try:
             return fn()
         except (ImportError, ModuleNotFoundError) as exc:
             raise UnsupportedDialectError(
                 f"Driver not installed for dialect '{connection.dialect.value}': {exc}"
+            ) from exc
+        except SQLAlchemyError as exc:
+            # str(exc) on a connection failure carries the DSN, and the DSN
+            # carries the password. Only the underlying driver's own message
+            # is surfaced, never the SQLAlchemy wrapper's.
+            reason = str(getattr(exc, "orig", None) or exc.__class__.__name__)
+            raise DatabaseUnreachableError(
+                f"Could not reach '{connection.name}' at "
+                f"{connection.host}:{connection.port} — {reason}"
             ) from exc
 
     def _get(self, connection_id: UUID) -> DatabaseConnection:

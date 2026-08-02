@@ -285,6 +285,124 @@ def _target_db_schema(target_db_params):
     yield
 
 
+# -- a real MySQL target, for verifying the MySQL dialect's claims -------------
+#
+# app/runtime/dialects declares what each database can guarantee, and a
+# declaration that has only been read out of documentation is not a
+# verification. These fixtures are what let tests/test_dialect_mysql.py check
+# MySQL's claims against a real server -- including the negative ones, which
+# are the ones that matter: that its timeout does NOT bound a write, and that
+# a MyISAM table does NOT roll back.
+#
+# Unlike the PostgreSQL fixtures above, these SKIP rather than fail when no
+# server is reachable. PostgreSQL is required to run this suite at all;
+# MySQL is an additional verification, and making every contributor stand one
+# up to run any test would be a poor trade. The cost is that a skipped run
+# proves nothing -- which is why the skip reason says so plainly.
+
+
+def _mysql_url(database: str = "") -> str:
+    user = os.environ.get("TEST_MYSQL_USER", "inquire_test")
+    password = os.environ.get("TEST_MYSQL_PASSWORD", "Inquire_Test1")
+    host = os.environ.get("TEST_MYSQL_HOST", "127.0.0.1")
+    port = os.environ.get("TEST_MYSQL_PORT", "3306")
+    return f"mysql+pymysql://{user}:{password}@{host}:{port}/{database}"
+
+
+@pytest.fixture(scope="session")
+def mysql_target_db_params() -> dict:
+    return {
+        "host": os.environ.get("TEST_MYSQL_HOST", "127.0.0.1"),
+        "port": int(os.environ.get("TEST_MYSQL_PORT", "3306")),
+        "database": os.environ.get("TEST_MYSQL_NAME", "inquire_mysql_test"),
+        "username": os.environ.get("TEST_MYSQL_USER", "inquire_test"),
+        "password": os.environ.get("TEST_MYSQL_PASSWORD", "Inquire_Test1"),
+    }
+
+
+@pytest.fixture(scope="session")
+def mysql_engine(mysql_target_db_params):
+    """
+    A connected engine for the scratch MySQL database, or skip.
+
+    Provisioning the database and user is on the operator, exactly as it is
+    for PostgreSQL -- see the README. The skip message carries the command.
+    """
+    from sqlalchemy import create_engine, text
+
+    url = _mysql_url(mysql_target_db_params["database"])
+    try:
+        engine = create_engine(url, pool_pre_ping=True)
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001 - any failure means "not available"
+        pytest.skip(
+            f"No MySQL at {mysql_target_db_params['host']}:{mysql_target_db_params['port']} "
+            f"({exc.__class__.__name__}). MySQL's declared capabilities are UNVERIFIED in this "
+            "run. To provision (the password satisfies MySQL 8+'s default "
+            "validate_password policy -- mixed case, a digit and a symbol):\n"
+            "  CREATE DATABASE IF NOT EXISTS inquire_mysql_test;\n"
+            "  CREATE USER IF NOT EXISTS 'inquire_test'@'localhost' "
+            "IDENTIFIED BY 'Inquire_Test1';\n"
+            "  GRANT ALL PRIVILEGES ON inquire_mysql_test.* TO 'inquire_test'@'localhost';"
+        )
+
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def mysql_schema(mysql_engine):
+    """
+    Mirrors the PostgreSQL scratch schema, plus one MyISAM table.
+
+    The MyISAM table exists to prove a negative: that it does not roll back,
+    which is the entire reason MySQL declares transactional_preview=False.
+    Without it, that capability would look like unearned caution rather than
+    a measured fact.
+    """
+    from sqlalchemy import text
+
+    with mysql_engine.begin() as conn:
+        conn.execute(text("DROP TABLE IF EXISTS orders"))
+        conn.execute(text("DROP TABLE IF EXISTS customers"))
+        conn.execute(text("DROP TABLE IF EXISTS legacy_log"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE customers (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    email VARCHAR(255) NOT NULL UNIQUE,
+                    name VARCHAR(255)
+                ) ENGINE=InnoDB
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE orders (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    customer_id INT,
+                    total DECIMAL(10, 2) NOT NULL,
+                    FOREIGN KEY (customer_id) REFERENCES customers(id)
+                ) ENGINE=InnoDB
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE legacy_log (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    note VARCHAR(255)
+                ) ENGINE=MyISAM
+                """
+            )
+        )
+    yield mysql_engine
+
+
 # -- fake OpenAI-compatible LLM server -----------------------------------------
 #
 # A real local HTTP server (not a mock) speaking the OpenAI chat-completions

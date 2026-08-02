@@ -113,10 +113,20 @@ class TestRefreshAndVersioning:
                 conn.execute(text("DROP TABLE IF EXISTS metadata_version_bump_marker"))
             engine.dispose()
 
-    def test_refresh_unsupported_dialect_is_400(self, client, connections_user, auth_header):
-        # Oracle has no connector class at all (see connectors/registry.py),
-        # unlike mysql/mssql which are just missing an optional DBAPI driver
-        # -- a stable target regardless of what's pip-installed.
+    def test_refresh_against_an_unreachable_database_is_502_not_500(
+        self, client, connections_user, auth_header
+    ):
+        """
+        Refreshing goes out to the customer's own database. That database
+        being down is an upstream failure, so it must not be reported as an
+        error in this service.
+
+        This path was unhandled until every DatabaseDialect gained a real
+        connector: the only dialect anyone pointed at a dead host was one
+        whose connector did not exist, so it failed earlier with a different
+        error and masked the fact that a refresh against *any* unreachable
+        database returned a 500.
+        """
         conn_id = client.post(
             "/connections",
             json={
@@ -132,7 +142,12 @@ class TestRefreshAndVersioning:
         ).json()["id"]
 
         response = client.post(f"/connections/{conn_id}/refresh", headers=auth_header(connections_user))
-        assert response.status_code == 400
+
+        assert response.status_code == 502
+        detail = response.json()["detail"]
+        assert "127.0.0.1:1521" in detail
+        # The DSN -- and therefore the password -- must not be echoed back.
+        assert "root" not in detail
 
 
 class TestRefreshPermission:

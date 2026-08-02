@@ -8,6 +8,7 @@ from app.schemas.schema_snapshot import DatabaseForeignKeyRead, DatabaseTableRea
 from app.services.exceptions import (
     DatabaseConnectionAccessDeniedError,
     DatabaseConnectionNotFoundError,
+    DatabaseUnreachableError,
     SchemaSnapshotNotFoundError,
     UnsupportedDialectError,
 )
@@ -30,6 +31,12 @@ def refresh_schema(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except UnsupportedDialectError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    # 502, not 500: refreshing means going out to the customer's own
+    # database, and that database being down is an upstream failure. A 500
+    # would claim the fault was this service's and send someone reading our
+    # logs instead of checking their server.
+    except DatabaseUnreachableError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
 @router.get("/{connection_id}/schema", response_model=SchemaSnapshotRead)

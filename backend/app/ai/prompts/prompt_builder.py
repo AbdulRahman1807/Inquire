@@ -26,7 +26,10 @@ def build_prompt(
 ) -> BuiltPrompt:
     system = build_system_prompt(dialect=schema_context.dialect)
 
-    sections = [render_few_shot_examples(), serialize_schema_context(schema_context)]
+    sections = [
+        render_few_shot_examples(schema_context.dialect),
+        serialize_schema_context(schema_context),
+    ]
 
     conversation_text = serialize_conversation_context(conversation_context)
     if conversation_text:

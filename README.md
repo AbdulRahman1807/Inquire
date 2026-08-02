@@ -138,8 +138,42 @@ pytest
 
 (`inquire_platform_test` is rebuilt from the real migration chain each run; `inquire_customer_test` is the scratch "customer" database the SQL-generation/execution tests run real queries against.)
 
+### Optional: MySQL verification tests
+
+`backend/app/runtime/dialects` declares what each database can guarantee. For MySQL those declarations are checked against a real server by `tests/test_dialect_mysql.py`, which **skips** if no MySQL is reachable — Postgres is required to run the suite at all, MySQL is an extra. A skipped run leaves MySQL's capabilities unverified, and the skip message says so.
+
+To enable them, provision a throwaway database and user (the password satisfies MySQL 8+'s default `validate_password` policy — mixed case, a digit and a symbol):
+
+```sql
+CREATE DATABASE IF NOT EXISTS inquire_mysql_test;
+CREATE USER IF NOT EXISTS 'inquire_test'@'localhost' IDENTIFIED BY 'Inquire_Test1';
+GRANT ALL PRIVILEGES ON inquire_mysql_test.* TO 'inquire_test'@'localhost';
+FLUSH PRIVILEGES;
+```
+
+Defaults are `127.0.0.1:3306`, overridable with `TEST_MYSQL_HOST`, `TEST_MYSQL_PORT`, `TEST_MYSQL_NAME`, `TEST_MYSQL_USER`, `TEST_MYSQL_PASSWORD`.
+
 ---
 
 ## Supported databases
 
-Connections can be made to **PostgreSQL** and **MySQL** today. **SQL Server** connector code exists but additionally requires the `pyodbc` driver and a system ODBC driver, neither of which are installed by default — install both to enable it.
+Support means a hand-written execution dialect whose capabilities have been checked against a real server — not "SQLAlchemy has a driver for it". Databases outside this list are refused rather than approximated, because a connection that succeeds reads as one this system stands behind.
+
+| Database | Bounds runaway reads | Bounds runaway **writes** | Previews a write before it runs | EXPLAIN | Verified against a real server |
+|---|---|---|---|---|---|
+| **PostgreSQL** | ✅ | ✅ | ✅ | ✅ | ✅ full suite |
+| **MySQL / MariaDB** | ✅ | ❌ | ✅ InnoDB only | ✅ | ✅ `tests/test_dialect_mysql.py` |
+| **SQL Server** | ❌ | ❌ | ❌ | ❌ | ❌ code only |
+| **Oracle** | ❌ | ❌ | ❌ | ❌ | ❌ code only |
+
+The gaps are properties of the databases, not omissions:
+
+- **MySQL cannot bound a runaway write.** `max_execution_time` applies to read-only SELECTs; no session variable will stop a long-running `UPDATE`. Demonstrated by `test_a_slow_write_runs_past_its_timeout`.
+- **MySQL previews InnoDB tables only.** Preview relies on a rollback undoing the statement. InnoDB does; MyISAM, MEMORY, ARCHIVE and CSV ignore transactions entirely, so a preview there would apply the change it was measuring. The target table's storage engine is checked before anything runs, and any uncertainty — including a table name that couldn't be determined — blocks the preview. Losing the count never costs you the confirmation step.
+- **SQL Server has no server-side statement timeout at all.** A client-side driver timeout stops this process waiting; the query keeps running on the server holding its locks.
+
+Known gap, not a database limitation: **MariaDB's timeout path is written but untested.** MariaDB reports as dialect `mysql` yet spells the variable `max_statement_time`, in seconds rather than milliseconds; that branch exists and is unit-tested, but no real MariaDB has ever run this suite. Everything verified above was verified against MySQL.
+
+Every connection reports these through `DialectCapabilities`, so nothing has to infer safety from a database's name.
+
+**SQL Server** additionally needs the `pyodbc` package (commented out in `requirements.txt`) *and* Microsoft's ODBC driver, which is a system package — `brew tap microsoft/mssql-release && brew install msodbcsql18` on macOS. **Oracle** needs no host-level install: `oracledb` runs in thin mode.

@@ -81,6 +81,25 @@ _DANGEROUS_PATTERNS: list[tuple[re.Pattern, str]] = [
         re.compile(r"\blo_export\s*\(", re.IGNORECASE),
         "lo_export() is not permitted",
     ),
+    (
+        # MySQL/MariaDB. Writes a file on the *database server's* filesystem,
+        # which puts it outside everything this system can control: the
+        # confirmation step exists so a destructive statement can be
+        # previewed and rolled back, and neither is possible for a file. A
+        # rollback does not unwrite it.
+        #
+        # It is also a straightforward exfiltration primitive -- the contents
+        # of any readable table, written to a path the caller chooses -- so
+        # it is refused outright rather than routed through confirmation.
+        # `SELECT ... INTO <table>` is different and *is* confirmable; the
+        # classifier treats it as DDL.
+        #
+        # Servers with secure_file_priv set already block this, but that is
+        # the customer's configuration, not ours, and it must not be what
+        # this depends on.
+        re.compile(r"\bINTO\s+(OUTFILE|DUMPFILE)\b", re.IGNORECASE),
+        "SELECT ... INTO OUTFILE/DUMPFILE is not permitted (writes a file on the database server)",
+    ),
 ]
 
 # DDL keywords that are never allowed, even inside DML (SQL injection signal)

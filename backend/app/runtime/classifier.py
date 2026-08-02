@@ -122,18 +122,54 @@ def classify(sql: str) -> StatementType:
     upper = first_keyword.upper()
 
     if upper == "WITH":
-        return _classify_with(first)
+        result = _classify_with(first)
+    elif upper == "MERGE":
+        result = _classify_merge(first)
+    elif upper in _DML_MAP:
+        result = _DML_MAP[upper]
+    elif upper in _DDL_KEYWORDS:
+        result = StatementType.DDL
+    else:
+        return StatementType.UNKNOWN
 
-    if upper == "MERGE":
-        return _classify_merge(first)
-
-    if upper in _DML_MAP:
-        return _DML_MAP[upper]
-
-    if upper in _DDL_KEYWORDS:
+    # A SELECT carrying INTO is not a read. `SELECT * INTO t FROM x` creates
+    # a table; MySQL's `SELECT ... INTO OUTFILE` writes a file on the
+    # database server. Both were classified SELECT here, which meant they
+    # executed on a single call with no confirmation step anywhere.
+    #
+    # What actually blocked them was the executor wrapping every SELECT in a
+    # subquery, where INTO is a syntax error. That is an accident, not a
+    # control, and it stopped being sufficient once self-correction landed:
+    # a rejected statement now goes back to the model *with the error*, and
+    # any correction it returns still classifies as SELECT, so it passes the
+    # repair's scope guard. The accident was the only thing in the way and
+    # the repair loop is capable of working around it.
+    if result is StatementType.SELECT and _selects_into(first):
         return StatementType.DDL
 
-    return StatementType.UNKNOWN
+    return result
+
+
+def _selects_into(statement: Statement) -> bool:
+    """
+    True if a read-shaped statement contains an INTO clause anywhere.
+
+    Only Keyword-typed tokens count, so `WHERE note = 'INTO'` and a column
+    named "into" are not matches -- the same reasoning that keeps the
+    validator's scans off raw text.
+
+    Subqueries are included deliberately. `SELECT * FROM (SELECT a INTO f
+    FROM t) x` puts the INTO out of top-level position without making it any
+    less of a write, and there is no legitimate query this costs: a SELECT
+    that reads data has no reason to contain INTO at any depth.
+
+    This runs only on statements that already classified as SELECT, so
+    `INSERT INTO` and `MERGE INTO` never reach it.
+    """
+    for token in statement.flatten():
+        if token.ttype in Keyword and token.normalized.upper() == "INTO":
+            return True
+    return False
 
 
 def _classify_with(statement: Statement) -> StatementType:

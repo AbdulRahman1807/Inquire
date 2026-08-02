@@ -115,12 +115,45 @@ class TestConnectionTesting:
         assert response.status_code == 200
         assert response.json()["success"] is False
 
-    def test_unsupported_driver_is_clean_400_not_500(self, client, connections_user, auth_header):
-        # Oracle is a registered dialect enum value with no connector class
-        # at all (see connectors/registry.py) -- unlike mysql/mssql, this
-        # isn't a "driver not installed" gap that a pip install can close,
-        # so it's a stable target for this test regardless of what optional
-        # DBAPI drivers happen to be installed.
+    def test_an_unsupported_database_is_rejected_at_creation(
+        self, client, connections_user, auth_header
+    ):
+        """
+        Every DatabaseDialect value now has a connector and an execution
+        dialect behind it (asserted in test_dialects.py), so there is no
+        longer a storable-but-unsupported database to reach. The refusal
+        moved earlier instead: an unrecognised name never becomes a stored
+        connection at all.
+
+        That is the intended shape. A connection that succeeds reads as one
+        this system stands behind, so the place to say no is before it
+        exists -- not at the moment someone tries to run a query against it.
+        """
+        response = client.post(
+            "/connections",
+            json={
+                "name": f"duckdb-conn-{uuid.uuid4().hex[:8]}",
+                "dialect": "duckdb",
+                "host": "127.0.0.1",
+                "port": 1234,
+                "database": "test",
+                "username": "root",
+                "password": "root",
+            },
+            headers=auth_header(connections_user),
+        )
+
+        assert response.status_code == 422
+
+    def test_a_supported_database_that_is_unreachable_reports_cleanly(
+        self, client, connections_user, auth_header
+    ):
+        """
+        Oracle is supported but almost certainly not running on this
+        machine. An unreachable server is a reported failure, not an error:
+        200 with success=false, the same as any other connection that could
+        not be established. A 500 here would say the fault was ours.
+        """
         conn_id = client.post(
             "/connections",
             json={
@@ -137,8 +170,8 @@ class TestConnectionTesting:
 
         response = client.post(f"/connections/{conn_id}/test", headers=auth_header(connections_user))
 
-        assert response.status_code == 400
-        assert "oracle" in response.json()["detail"].lower()
+        assert response.status_code == 200
+        assert response.json()["success"] is False
 
 
 # Schema discovery is no longer a live, unpersisted endpoint -- see
