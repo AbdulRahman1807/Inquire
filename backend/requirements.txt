@@ -12,7 +12,10 @@ pydantic-settings==2.14.2
 email-validator==2.3.0
 
 python-jose[cryptography]==3.5.0
-pwdlib
+# The [argon2] extra is required, not optional: app.auth.hashing calls
+# PasswordHash.recommended(), which imports Argon2Hasher at module load.
+# Without it the whole app fails to start with HasherNotAvailable.
+pwdlib[argon2]==0.3.0
 python-multipart==0.0.32
 
 cryptography==49.0.0
