@@ -125,6 +125,50 @@ class Settings(BaseSettings):
     )
 
     # ------------------------------------------------------------------
+    # LLM provider calls
+    # ------------------------------------------------------------------
+    llm_timeout_seconds: float = Field(
+        default=30.0,
+        alias="LLM_TIMEOUT_SECONDS",
+        description="How long a single call to an LLM backend may take before it is abandoned.",
+    )
+
+    llm_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=6,
+        alias="LLM_MAX_ATTEMPTS",
+        description=(
+            "Total attempts for one generation, including the first. 1 disables "
+            "retrying. Only failures that could plausibly succeed on a second try "
+            "are retried -- see app/ai/providers/openai_compatible.py."
+        ),
+    )
+
+    llm_retry_deadline_seconds: float = Field(
+        default=45.0,
+        alias="LLM_RETRY_DEADLINE_SECONDS",
+        description=(
+            "Ceiling on the total time spent on one generation across all "
+            "attempts. Someone is waiting on this request, so retrying stops "
+            "here even if attempts remain -- a slow answer and no answer are "
+            "the same thing to them, and the second at least fails fast."
+        ),
+    )
+
+    llm_backoff_base_seconds: float = Field(
+        default=0.5,
+        alias="LLM_BACKOFF_BASE_SECONDS",
+        description="First backoff interval; doubles per attempt, with jitter.",
+    )
+
+    llm_backoff_max_seconds: float = Field(
+        default=8.0,
+        alias="LLM_BACKOFF_MAX_SECONDS",
+        description="Cap on any single backoff interval, including a server's Retry-After.",
+    )
+
+    # ------------------------------------------------------------------
     # Self-correction
     # ------------------------------------------------------------------
     sql_repair_enabled: bool = Field(

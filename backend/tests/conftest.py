@@ -428,6 +428,14 @@ class _FakeLLMState:
     response_queue: list[str] = []
     request_bodies: list[dict] = []
 
+    # Consumed one per request, before status_code is consulted. Lets a test
+    # make the server fail transiently and then recover -- which is the only
+    # way to check the provider's retry actually retries, as opposed to
+    # checking that a mock was called twice.
+    status_queue: list[int] = []
+    #: Sent as Retry-After on any non-2xx response when set.
+    retry_after: str | None = None
+
     @classmethod
     def reset(cls) -> None:
         cls.response_content = json.dumps({"sql": "SELECT 1;", "explanation": "default canned response"})
@@ -437,6 +445,8 @@ class _FakeLLMState:
         cls.request_count = 0
         cls.response_queue = []
         cls.request_bodies = []
+        cls.status_queue = []
+        cls.retry_after = None
 
 
 class _FakeLLMHandler(BaseHTTPRequestHandler):
@@ -452,8 +462,15 @@ class _FakeLLMHandler(BaseHTTPRequestHandler):
         else:
             content = _FakeLLMState.response_content
 
-        self.send_response(_FakeLLMState.status_code)
+        if _FakeLLMState.status_queue:
+            status = _FakeLLMState.status_queue.pop(0)
+        else:
+            status = _FakeLLMState.status_code
+
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if status >= 400 and _FakeLLMState.retry_after is not None:
+            self.send_header("Retry-After", _FakeLLMState.retry_after)
         self.end_headers()
 
         body = {
