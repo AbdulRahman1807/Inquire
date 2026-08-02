@@ -1,0 +1,59 @@
+.sql-review {
+    background: #162338;
+    border-radius: 12px;
+    padding: 20px;
+    color: white;
+    margin-top: 20px;
+}
+
+.sql-review h3 {
+    margin-bottom: 20px;
+}
+
+.review-section {
+    margin-bottom: 18px;
+}
+
+.review-section h4 {
+    color: #00d4ff;
+    margin-bottom: 8px;
+}
+
+.review-section pre {
+    background: #0f172a;
+    padding: 15px;
+    border-radius: 8px;
+    overflow-x: auto;
+    color: #7dd3fc;
+}
+
+.review-grid {
+    display: grid;
+    grid-template-columns: repeat(2,1fr);
+    gap: 15px;
+}
+
+.label {
+    display: block;
+    font-size: 13px;
+    color: #94a3b8;
+    margin-bottom: 5px;
+}
+
+.badge {
+    padding: 5px 10px;
+    border-radius: 20px;
+    font-size: 13px;
+}
+
+.select {
+    background: #2563eb;
+}
+
+.safe {
+    background: #15803d;
+}
+
+.success {
+    background: #0f766e;
+}

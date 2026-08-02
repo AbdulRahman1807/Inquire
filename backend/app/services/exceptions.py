@@ -1,0 +1,102 @@
+"""Domain-level exceptions raised by the service layer.
+
+These are framework-agnostic (no HTTPException here) -- the API layer
+(routers/deps) is responsible for translating them into HTTP responses.
+"""
+
+
+class EmailAlreadyRegisteredError(Exception):
+    """Raised when registering with an email that already has an account."""
+
+
+class InvalidCredentialsError(Exception):
+    """Raised on login when the email/password pair does not authenticate."""
+
+
+class UserNotFoundError(Exception):
+    """Raised when a referenced user id does not exist."""
+
+
+class RoleNotFoundError(Exception):
+    """Raised when a referenced role id/name does not exist."""
+
+
+class RoleAlreadyExistsError(Exception):
+    """Raised when creating a role whose name is already taken."""
+
+
+class PermissionNotFoundError(Exception):
+    """Raised when a role references a permission code that does not exist."""
+
+
+class SystemRoleImmutableError(Exception):
+    """Raised when attempting to rename or delete a built-in system role."""
+
+
+class DatabaseConnectionNotFoundError(Exception):
+    """Raised when a referenced database connection id does not exist."""
+
+
+class DatabaseConnectionAlreadyExistsError(Exception):
+    """Raised when creating a database connection whose name is already taken."""
+
+
+class DatabaseConnectionAccessDeniedError(Exception):
+    """Raised when a non-owner, non-superuser tries to access someone else's connection."""
+
+
+class UnsupportedDialectError(Exception):
+    """Raised when a connector has not been implemented yet for a given dialect."""
+
+
+class SchemaSnapshotNotFoundError(Exception):
+    """Raised when a connection has never been refreshed, so no snapshot exists yet."""
+
+
+class ConversationNotFoundError(Exception):
+    """Raised when a referenced conversation id does not exist."""
+
+
+class ConversationAccessDeniedError(Exception):
+    """Raised when a non-owner, non-superuser tries to access someone else's conversation."""
+
+
+class LLMProviderNotFoundError(Exception):
+    """Raised when a referenced LLM provider id does not exist."""
+
+
+class LLMProviderAlreadyExistsError(Exception):
+    """Raised when creating an LLM provider whose name is already taken."""
+
+
+class NoActiveLLMProviderError(Exception):
+    """Raised when /ai/chat is called but no LLM provider is configured as active."""
+
+
+class UnsupportedProviderTypeError(Exception):
+    """Raised when a provider has not been implemented yet for a given provider_type."""
+
+
+class ConversationConnectionMismatchError(Exception):
+    """Raised when a chat request's connection_id doesn't match the given conversation's own connection."""
+
+
+class SQLGenerationFailedError(Exception):
+    """
+    Raised when SQL generation fails for a reason outside the caller's
+    control (the LLM call itself failed, or its response didn't match the
+    expected format) -- wraps app.ai.providers/generation-level errors so
+    the router only ever needs to import from this one module.
+    """
+
+
+class MessageNotFoundError(Exception):
+    """Raised when a referenced chat message id does not exist."""
+
+
+class MessageAlreadyExecutedError(Exception):
+    """Raised when confirming a message whose generated SQL has already run once."""
+
+
+class MessageHasNoGeneratedSQLError(Exception):
+    """Raised when confirming a message that never produced a SQL statement."""

@@ -1,0 +1,87 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from app.api.deps import get_rbac_service, require_permission
+from app.models.user import User
+from app.schemas.role import RoleCreate, RoleRead, RoleUpdate
+from app.services.exceptions import (
+    PermissionNotFoundError,
+    RoleAlreadyExistsError,
+    RoleNotFoundError,
+    SystemRoleImmutableError,
+)
+from app.services.rbac_service import RBACService
+
+router = APIRouter(prefix="/roles", tags=["roles"])
+
+
+@router.get("", response_model=list[RoleRead])
+def list_roles(
+    rbac_service: RBACService = Depends(get_rbac_service),
+    _: User = Depends(require_permission("roles:read")),
+) -> list:
+    return rbac_service.list_roles()
+
+
+@router.post("", response_model=RoleRead, status_code=status.HTTP_201_CREATED)
+def create_role(
+    data: RoleCreate,
+    rbac_service: RBACService = Depends(get_rbac_service),
+    _: User = Depends(require_permission("roles:write")),
+):
+    try:
+        return rbac_service.create_role(
+            name=data.name,
+            description=data.description,
+            permission_codes=data.permission_codes,
+        )
+    except RoleAlreadyExistsError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PermissionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/{role_id}", response_model=RoleRead)
+def get_role(
+    role_id: UUID,
+    rbac_service: RBACService = Depends(get_rbac_service),
+    _: User = Depends(require_permission("roles:read")),
+):
+    try:
+        return rbac_service.get_role(role_id)
+    except RoleNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.patch("/{role_id}", response_model=RoleRead)
+def update_role(
+    role_id: UUID,
+    data: RoleUpdate,
+    rbac_service: RBACService = Depends(get_rbac_service),
+    _: User = Depends(require_permission("roles:write")),
+):
+    try:
+        return rbac_service.update_role(
+            role_id,
+            description=data.description,
+            permission_codes=data.permission_codes,
+        )
+    except RoleNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.delete("/{role_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_role(
+    role_id: UUID,
+    rbac_service: RBACService = Depends(get_rbac_service),
+    _: User = Depends(require_permission("roles:write")),
+) -> None:
+    try:
+        rbac_service.delete_role(role_id)
+    except RoleNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SystemRoleImmutableError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
