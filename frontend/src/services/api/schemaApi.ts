@@ -1,4 +1,4 @@
-import type { BackendDatabaseTable } from '../../types/moduleA'
+import type { BackendDatabaseTable, SchemaNote, SchemaNotes } from '../../types/moduleA'
 import { httpClient } from './httpClient'
 
 /**
@@ -18,4 +18,14 @@ async function refreshSchema(connectionId: string): Promise<void> {
   await httpClient.post(`/connections/${connectionId}/refresh`)
 }
 
-export const schemaApi = { getConnectionTables, refreshSchema }
+async function getSchemaNotes(connectionId: string): Promise<SchemaNotes> {
+  const response = await httpClient.get<SchemaNotes>(`/connections/${connectionId}/notes`)
+  return response.data
+}
+
+/** Adds or replaces one note. An empty note removes it. */
+async function saveSchemaNote(connectionId: string, note: SchemaNote): Promise<void> {
+  await httpClient.put(`/connections/${connectionId}/notes`, note)
+}
+
+export const schemaApi = { getConnectionTables, refreshSchema, getSchemaNotes, saveSchemaNote }

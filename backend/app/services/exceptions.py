@@ -22,7 +22,7 @@ class RoleNotFoundError(Exception):
 
 
 class TableNotFoundError(Exception):
-    """Raised when granting access to a table the connection does not have."""
+    """Raised when granting access to, or describing, a table the connection does not have."""
 
 
 class RoleAlreadyExistsError(Exception):

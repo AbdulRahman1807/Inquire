@@ -7,6 +7,7 @@ from app.models.message import Message
 from app.models.permission import Permission
 from app.models.role import Role
 from app.models.role_table_access import RoleTableAccess
+from app.models.schema_note import SchemaNote
 from app.models.schema_snapshot import (
     DatabaseColumn,
     DatabaseForeignKey,
@@ -36,6 +37,7 @@ __all__ = [
     "QueryExecution",
     "Role",
     "RoleTableAccess",
+    "SchemaNote",
     "SchemaSnapshot",
     "User",
 ]

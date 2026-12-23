@@ -18,6 +18,7 @@ from app.repositories.permission_repository import PermissionRepository
 from app.repositories.query_execution_repository import QueryExecutionRepository
 from app.repositories.role_repository import RoleRepository
 from app.repositories.role_table_access_repository import RoleTableAccessRepository
+from app.repositories.schema_note_repository import SchemaNoteRepository
 from app.repositories.schema_snapshot_repository import SchemaSnapshotRepository
 from app.repositories.user_repository import UserRepository
 from app.services.audit_service import AuditService
@@ -31,6 +32,7 @@ from app.services.metadata_service import MetadataService
 from app.services.orchestration_service import OrchestrationService
 from app.services.prompt_service import PromptService
 from app.services.rbac_service import RBACService
+from app.services.schema_note_service import SchemaNoteService
 from app.services.sql_generation_service import SQLGenerationService
 from app.services.table_access_service import TableAccessService
 from app.services.user_service import UserService
@@ -131,12 +133,28 @@ def get_table_access_service(
     )
 
 
+def get_schema_note_repository(db: Session = Depends(get_db)) -> SchemaNoteRepository:
+    return SchemaNoteRepository(db)
+
+
+def get_schema_note_service(
+    repository: SchemaNoteRepository = Depends(get_schema_note_repository),
+    connection_service: DatabaseConnectionService = Depends(get_database_connection_service),
+    metadata_service: MetadataService = Depends(get_metadata_service),
+    table_access_service: TableAccessService = Depends(get_table_access_service),
+) -> SchemaNoteService:
+    return SchemaNoteService(repository, connection_service, metadata_service, table_access_service)
+
+
 def get_context_service(
     snapshot_repository: SchemaSnapshotRepository = Depends(get_schema_snapshot_repository),
     message_repository: MessageRepository = Depends(get_message_repository),
     table_access_service: TableAccessService = Depends(get_table_access_service),
+    note_repository: SchemaNoteRepository = Depends(get_schema_note_repository),
 ) -> ContextService:
-    return ContextService(snapshot_repository, message_repository, table_access_service)
+    return ContextService(
+        snapshot_repository, message_repository, table_access_service, note_repository
+    )
 
 
 def get_prompt_service() -> PromptService:
