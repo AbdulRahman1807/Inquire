@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from app.ai.crisis import CRISIS_REPLY, needs_crisis_reply
 from app.ai.generation.sql_generator import generate_sql
 from app.ai.providers.openai_compatible import LLMProviderCallError
 from app.ai.generation.response_parser import ResponseParseError
@@ -112,6 +113,20 @@ class SQLGenerationService:
         conversation_context = self.context_service.build_conversation_context(conversation.id)
 
         self.conversation_service.add_user_message(conversation, content=message)
+
+        # Before the schema and provider are looked up, so a failure in
+        # either can't leave this message without a reply.
+        if needs_crisis_reply(message):
+            assistant_message = self.conversation_service.add_assistant_message(
+                conversation, content=CRISIS_REPLY, generated_sql=None
+            )
+            return ChatResult(
+                conversation_id=conversation.id,
+                message_id=assistant_message.id,
+                sql="",
+                explanation=CRISIS_REPLY,
+                provider="",
+            )
 
         schema_context = self.context_service.build_schema_context(connection)
         prompt = self.prompt_service.build(

@@ -165,10 +165,10 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         ) from last_error
 
     def _parse(self, response) -> ProviderResponse:
-        body = response.json()
         try:
+            body = response.json()
             content = body["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
             # Not retried: a provider that answers 200 with a shape we don't
             # understand will answer the same way again.
             raise LLMProviderCallError(

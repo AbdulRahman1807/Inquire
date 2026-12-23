@@ -1014,7 +1014,7 @@ class TestAuditTrailAnswersWhoAskedWhat:
     ):
         conn_id = _make_ready_connection(client, auth_header, ai_user, target_db_params)
         client.post("/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser))
-        fake_llm_server["state"].response_content = "not json"
+        fake_llm_server["state"].response_content = '{"sql": "SELECT'
 
         response = client.post(
             "/ai/chat",
@@ -1024,6 +1024,13 @@ class TestAuditTrailAnswersWhoAskedWhat:
         assert response.status_code == 502
         events = self._events(db_session, ai_user)
         assert events["CHAT_CREATED"].event_metadata["question"] == "Who are our customers?"
+        failed = events["SQL_GENERATION_FAILED"].event_metadata
+        assert failed["question"] == "Who are our customers?"
+        assert "not valid JSON" in failed["reason"]
+        # The reason is for whoever reads the audit log, not the person asking.
+        assert response.json()["detail"] == (
+            "Something went wrong while answering that. Please try again."
+        )
 
     def test_a_refused_statement_is_recorded(
         self, client, superuser, make_role, make_user, auth_header, target_db_params, fake_llm_server, db_session
@@ -1073,7 +1080,7 @@ class TestOrchestrationErrorPaths:
         self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server
     ):
         conn_id = _make_ready_connection(client, auth_header, ai_user, target_db_params)
-        fake_llm_server["state"].response_content = "not json at all"
+        fake_llm_server["state"].response_content = '{"sql": "SELECT'
         client.post("/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser))
 
         response = client.post(

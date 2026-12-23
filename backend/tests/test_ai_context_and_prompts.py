@@ -200,9 +200,24 @@ class TestResponseParser:
         with pytest.raises(ResponseParseError):
             parse_llm_response('{"sql": "SELECT 1;"}')
 
-    def test_invalid_json_raises(self):
+    def test_a_plain_words_reply_is_the_answer_and_never_sql(self):
+        result = parse_llm_response("I can only help with questions about this data.")
+        assert result.answer == "I can only help with questions about this data."
+        assert result.sql == ""
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            '{"answer": "Your orders.", "sql": "SELECT',
+            "DELETE FROM customers",
+            "Here you go:\n```sql\nSELECT 1\n```",
+            "",
+            None,
+        ],
+    )
+    def test_a_broken_reply_raises(self, raw):
         with pytest.raises(ResponseParseError):
-            parse_llm_response("this is not json")
+            parse_llm_response(raw)
 
     def test_missing_sql_key_raises(self):
         with pytest.raises(ResponseParseError):

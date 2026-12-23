@@ -120,12 +120,26 @@ class OrchestrationService:
             },
         )
 
-        chat_result = self.sql_generation_service.chat(
-            connection_id=connection_id,
-            message=message,
-            conversation_id=conversation_id,
-            current_user=current_user,
-        )
+        try:
+            chat_result = self.sql_generation_service.chat(
+                connection_id=connection_id,
+                message=message,
+                conversation_id=conversation_id,
+                current_user=current_user,
+            )
+        except SQLGenerationFailedError as exc:
+            # The caller is only told to try again, so the reason is kept here.
+            self.audit_service.record_event(
+                event_type="SQL_GENERATION_FAILED",
+                actor_id=current_user.id,
+                resource_id=connection_id,
+                metadata={
+                    "conversation_id": str(conversation_id) if conversation_id else None,
+                    "question": message,
+                    "reason": str(exc),
+                },
+            )
+            raise
 
         self.audit_service.record_event(
             event_type="SQL_GENERATED",
