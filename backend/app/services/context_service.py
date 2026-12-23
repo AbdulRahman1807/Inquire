@@ -2,6 +2,7 @@ from uuid import UUID
 
 from app.ai.context.conversation_context import ConversationContext, build_conversation_context
 from app.ai.context.schema_context import SchemaContext, build_schema_context
+from app.ai.context.table_selection import select_tables
 from app.models.database_connection import DatabaseConnection
 from app.models.user import User
 from app.repositories.message_repository import MessageRepository
@@ -25,22 +26,26 @@ class ContextService:
         self.message_repository = message_repository
         self.table_access_service = table_access_service
 
-    def build_schema_context(self, connection: DatabaseConnection, user: User) -> SchemaContext:
+    def build_schema_context(
+        self, connection: DatabaseConnection, user: User, *, question: str, earlier: str = ""
+    ) -> SchemaContext:
         """
         The schema as *user* may see it. This keeps the model from suggesting
         or using other tables; it is not the permission check, which runs on
-        the SQL itself.
+        the SQL itself. On a large database, only the tables that best fit
+        *question* are described; see select_tables.
         """
         snapshot = self.snapshot_repository.get_latest(connection.id)
         if snapshot is None:
             raise SchemaSnapshotNotFoundError(
                 f"Connection '{connection.id}' has no schema snapshot yet -- refresh it first"
             )
-        return build_schema_context(
+        context = build_schema_context(
             snapshot,
             connection.dialect,
             allowed=self.table_access_service.allowed_tables(user, connection.id),
         )
+        return select_tables(context, question, earlier=earlier)
 
     def starter_questions(self, connection: DatabaseConnection, user: User) -> list[str]:
         snapshot = self.snapshot_repository.get_latest(connection.id)

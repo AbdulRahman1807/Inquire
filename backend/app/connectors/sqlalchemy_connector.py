@@ -193,13 +193,43 @@ class SQLAlchemyConnector(BaseConnector):
                     self._inspect_table(inspector, table_name, schema_name)
                     for table_name in inspector.get_table_names(schema=schema_name)
                 ]
-                views = inspector.get_view_names(schema=schema_name)
+                views = self._view_names(inspector, schema_name)
+                readable = (self._inspect_view(inspector, name, schema_name) for name in views)
+                tables += [view for view in readable if view.columns]
 
                 schemas.append(SchemaMetadata(name=schema_name, tables=tables, views=views))
 
             return DatabaseMetadata(schemas=schemas)
         finally:
             engine.dispose()
+
+    def _view_names(self, inspector: Inspector, schema_name: str) -> list[str]:
+        names = inspector.get_view_names(schema=schema_name)
+        try:
+            return [*names, *inspector.get_materialized_view_names(schema=schema_name)]
+        except NotImplementedError:
+            return names  # This database has no materialized views.
+
+    def _inspect_view(
+        self, inspector: Inspector, view_name: str, schema_name: str
+    ) -> TableMetadata:
+        try:
+            columns = inspector.get_columns(view_name, schema=schema_name)
+        except SQLAlchemyError:
+            # MySQL keeps a view whose table was dropped, but can't describe
+            # it. One of those must not stop the rest from being read.
+            columns = []
+        return TableMetadata(
+            name=view_name,
+            columns=[
+                ColumnMetadata(
+                    name=col["name"],
+                    type=_type_text(col["type"], None),
+                    nullable=col["nullable"],
+                )
+                for col in columns
+            ],
+        )
 
     def _allowed_values(
         self, inspector: Inspector, table_name: str, schema_name: str

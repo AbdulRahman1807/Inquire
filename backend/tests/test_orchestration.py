@@ -518,6 +518,37 @@ class TestSelfCorrection:
         # And the schema, so the model has something to correct *to*.
         assert "customers" in repair_prompt
 
+    def test_on_a_large_database_the_repair_describes_the_table_that_failed(
+        self,
+        client,
+        ai_user,
+        superuser,
+        auth_header,
+        target_db_params,
+        fake_llm_server,
+        monkeypatch,
+    ):
+        # So small that only the best match is described.
+        monkeypatch.setattr("app.ai.context.table_selection.MAX_SCHEMA_LENGTH", 1)
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server
+        )
+        fake_llm_server["state"].response_queue = [
+            json.dumps({"sql": "SELECT no_such_column FROM orders", "explanation": "Lists."}),
+            json.dumps({"sql": "SELECT id FROM orders", "explanation": "Lists."}),
+        ]
+        fake_llm_server["state"].request_bodies = []
+
+        client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Which email signed up first?"},
+            headers=auth_header(ai_user),
+        )
+
+        first, repair = (json.dumps(body) for body in fake_llm_server["state"].request_bodies)
+        assert "public.customers (" in first and "public.orders (" not in first
+        assert "public.orders (" in repair
+
     def test_a_correction_that_is_not_a_select_is_refused(
         self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, db_session
     ):

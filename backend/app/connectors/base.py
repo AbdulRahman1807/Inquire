@@ -67,6 +67,7 @@ class TableMetadata:
 class SchemaMetadata:
     name: str
     tables: list[TableMetadata] = field(default_factory=list)
+    #: Every view's name. Those whose columns could be read are in `tables` too.
     views: list[str] = field(default_factory=list)
 
 

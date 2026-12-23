@@ -19,6 +19,18 @@ from app.models.schema_snapshot import (
 )
 
 
+def test_a_view_is_described_as_one():
+    snapshot = _make_snapshot()
+    view = DatabaseTable(name="recent_orders")
+    view.columns = [DatabaseColumn(name="id", type="INTEGER", nullable=True)]
+    snapshot.schemas[0].tables.append(view)
+
+    text = serialize_schema_context(build_schema_context(snapshot, DatabaseDialect.POSTGRESQL))
+
+    assert "- public.recent_orders (id INTEGER)\n  a view: read from it, never change it" in text
+    assert text.count("a view:") == 1
+
+
 def _make_snapshot() -> SchemaSnapshot:
     snapshot = SchemaSnapshot(version=1, schema_hash="x" * 64)
     schema = DatabaseSchema(name="public")

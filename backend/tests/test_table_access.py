@@ -394,6 +394,13 @@ class TestEnforcement:
             assert "public.customers" in shown
             assert "public.orders" not in shown and "other.customers" not in shown
 
+    def test_a_view_works_only_for_a_role_given_it(self, ask, limited, conn_id):
+        # The stub's reply stands in for a model that names a view anyway.
+        sql = "SELECT * FROM public.order_totals"
+        assert ask(limited, sql).status_code == 403
+        grant_tables(limited, conn_id, ("public", "order_totals"))
+        assert ask(limited, sql).json()["status"] == "executed"
+
     def test_starter_questions_only_use_the_tables_the_person_may_use(
         self, client, conn_id, auth_header, limited, superuser, make_user, make_role
     ):

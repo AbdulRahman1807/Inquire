@@ -793,6 +793,35 @@ class TestMySQLDiscovery:
         # credentials can see.
         assert {s.name for s in metadata.schemas} == {mysql_target_db_params["database"]}
 
+    def test_a_broken_view_does_not_stop_discovery(
+        self, mysql_engine, mysql_target_db_params, mysql_schema
+    ):
+        from app.connectors.base import ConnectionParams
+        from app.connectors.registry import get_connector
+        from app.models.database_connection import DatabaseDialect
+
+        try:
+            with mysql_engine.begin() as conn:
+                conn.execute(text("CREATE TABLE view_source (id INT)"))
+                conn.execute(text("CREATE VIEW good_view AS SELECT 1 AS n"))
+                conn.execute(text("CREATE VIEW broken_view AS SELECT id FROM view_source"))
+                conn.execute(text("DROP TABLE view_source"))
+
+            metadata = get_connector(
+                DatabaseDialect.MYSQL, ConnectionParams(**mysql_target_db_params)
+            ).discover_schema()
+
+            [schema] = metadata.schemas
+            assert set(schema.views) == {"good_view", "broken_view"}
+            columns = {t.name: [c.name for c in t.columns] for t in schema.tables}
+            assert columns["good_view"] == ["n"]
+            assert "broken_view" not in columns
+            assert "customers" in columns
+        finally:
+            with mysql_engine.begin() as conn:
+                conn.execute(text("DROP VIEW IF EXISTS good_view, broken_view"))
+                conn.execute(text("DROP TABLE IF EXISTS view_source"))
+
     def test_connection_test_reports_mysql(self, mysql_target_db_params, mysql_schema):
         from app.connectors.base import ConnectionParams
         from app.connectors.registry import get_connector
