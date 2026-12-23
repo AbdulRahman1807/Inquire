@@ -35,14 +35,25 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         if (cancelled) return;
         const mapped = backendConversations.map((c) => toConversation(c));
         setConversations(mapped);
-        if (mapped.length > 0) {
-          setActiveConversationId(mapped[0].id);
-        }
+        setIsLoadingConversations(false);
+        if (mapped.length === 0) return;
+
+        const { id } = mapped[0];
+        setActiveConversationId(id);
+        setIsLoadingMessages(true);
+        const detail = await apiClient.getConversation(id);
+        if (cancelled) return;
+        setMessagesMap((prev) => ({ ...prev, [id]: detail.messages.map(toMessage) }));
+        setLoadedDetailIds((prev) => new Set(prev).add(id));
       } catch {
         // Leave conversations empty -- the sidebar's existing empty state
-        // covers this.
+        // covers this. If only the messages failed, selecting the
+        // conversation fetches them again.
       } finally {
-        if (!cancelled) setIsLoadingConversations(false);
+        if (!cancelled) {
+          setIsLoadingConversations(false);
+          setIsLoadingMessages(false);
+        }
       }
     }
 

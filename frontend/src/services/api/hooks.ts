@@ -76,3 +76,11 @@ export function useRolesData() {
 export function usePermissionsData() {
   return useResource<BackendPermission[]>([], apiClient.getPermissions)
 }
+
+export function useStarterQuestions(connectionId: string | undefined) {
+  const loader = useCallback(
+    async () => (connectionId ? apiClient.getStarterQuestions(connectionId) : []),
+    [connectionId],
+  )
+  return useResource<string[]>([], loader)
+}

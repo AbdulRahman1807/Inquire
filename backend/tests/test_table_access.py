@@ -394,6 +394,21 @@ class TestEnforcement:
             assert "public.customers" in shown
             assert "public.orders" not in shown and "other.customers" not in shown
 
+    def test_starter_questions_only_use_the_tables_the_person_may_use(
+        self, client, conn_id, auth_header, limited, superuser, make_user, make_role
+    ):
+        def starters(user):
+            response = client.get(
+                "/ai/starter-questions", params={"connection_id": conn_id}, headers=auth_header(user)
+            )
+            assert response.status_code == 200
+            return response.json()
+
+        assert any("orders" in question for question in starters(superuser))
+        assert starters(limited) == ["How many customers are there?"]
+        no_tables = make_user(roles=[make_role(permission_codes=["ai:chat"])])
+        assert starters(no_tables) == []
+
     def test_chat_write_is_refused_before_it_is_previewed(self, ask, limited, monkeypatch):
         from app.runtime.executor import SQLExecutor
 

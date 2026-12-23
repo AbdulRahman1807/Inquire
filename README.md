@@ -1,6 +1,6 @@
 # Inquire
 
-NL2SQL Industrial Database Assistant — natural language querying with enforced, role-based database security.
+NL2SQL Database Assistant — natural language querying with enforced, role-based database security.
 
 See **[PROJECT.md](./PROJECT.md)** for what this project is, how the pipeline works, and the security model.
 

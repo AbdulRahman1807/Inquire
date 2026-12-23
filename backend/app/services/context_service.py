@@ -7,6 +7,7 @@ from app.models.user import User
 from app.repositories.message_repository import MessageRepository
 from app.repositories.schema_snapshot_repository import SchemaSnapshotRepository
 from app.services.exceptions import SchemaSnapshotNotFoundError
+from app.services.starter_questions import build_starter_questions
 from app.services.table_access_service import TableAccessService
 
 
@@ -39,6 +40,20 @@ class ContextService:
             snapshot,
             connection.dialect,
             allowed=self.table_access_service.allowed_tables(user, connection.id),
+        )
+
+    def starter_questions(self, connection: DatabaseConnection, user: User) -> list[str]:
+        snapshot = self.snapshot_repository.get_latest(connection.id)
+        if snapshot is None:
+            return []
+        allowed = self.table_access_service.allowed_tables(user, connection.id)
+        return build_starter_questions(
+            [
+                table
+                for schema in snapshot.schemas
+                for table in schema.tables
+                if allowed is None or (schema.name, table.name) in allowed
+            ]
         )
 
     def build_conversation_context(self, conversation_id: UUID) -> ConversationContext:
