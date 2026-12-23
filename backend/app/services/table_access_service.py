@@ -71,6 +71,13 @@ class TableAccessService:
 
     # -- the check -------------------------------------------------------------
 
+    def allowed_tables(self, user: User, connection_id: UUID) -> set[tuple[str, str]] | None:
+        """The (schema, table) pairs *user* may use, or None if there is no limit."""
+        if user.is_superuser:
+            return None
+        granted = self._granted([role.id for role in user.roles], connection_id)
+        return None if _ALL in granted else granted
+
     def check(
         self,
         user: User,
@@ -80,10 +87,8 @@ class TableAccessService:
         statement_type: StatementType,
     ) -> None:
         """Raises TableAccessDeniedError unless *user* may use every table in *sql*."""
-        if user.is_superuser:
-            return
-        granted = self._granted([role.id for role in user.roles], connection.id)
-        if _ALL in granted:
+        granted = self.allowed_tables(user, connection.id)
+        if granted is None:
             return
 
         # Renaming a table, or making a view or copy of one, would get around

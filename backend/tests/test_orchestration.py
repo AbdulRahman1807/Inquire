@@ -1024,6 +1024,13 @@ class TestAuditTrailAnswersWhoAskedWhat:
         assert response.status_code == 502
         events = self._events(db_session, ai_user)
         assert events["CHAT_CREATED"].event_metadata["question"] == "Who are our customers?"
+        db_session.expire_all()
+        chats = client.get("/conversations", headers=auth_header(ai_user)).json()
+        chat = client.get(f"/conversations/{chats[0]['id']}", headers=auth_header(ai_user)).json()
+        assert [m["content"] for m in chat["messages"]] == [
+            "Who are our customers?",
+            "Something went wrong while answering that. Please try again.",
+        ]
         failed = events["SQL_GENERATION_FAILED"].event_metadata
         assert failed["question"] == "Who are our customers?"
         assert "not valid JSON" in failed["reason"]

@@ -104,6 +104,10 @@ class ConversationConnectionMismatchError(Exception):
     """Raised when a chat request's connection_id doesn't match the given conversation's own connection."""
 
 
+#: What the person asking sees. The reason itself goes to the audit log.
+GENERATION_FAILED_REPLY = "Something went wrong while answering that. Please try again."
+
+
 class SQLGenerationFailedError(Exception):
     """
     Raised when SQL generation fails for a reason outside the caller's

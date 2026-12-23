@@ -67,6 +67,27 @@ class TestSchemaContext:
         assert any(c.endswith("NOT NULL") for c in customers.columns if c.startswith("email"))
 
 
+    def test_tables_the_person_may_not_use_are_left_out(self):
+        context = build_schema_context(
+            _make_snapshot(), DatabaseDialect.POSTGRESQL, allowed={("public", "orders")}
+        )
+        text = serialize_schema_context(context)
+        assert "public.orders" in text
+        # Not even as the target of a foreign key.
+        assert "customers" not in text
+        assert "may not have access" in text
+
+    def test_nothing_is_said_about_access_when_nothing_was_left_out(self):
+        both = {("public", "orders"), ("public", "customers")}
+        for allowed in (None, both):
+            context = build_schema_context(
+                _make_snapshot(), DatabaseDialect.POSTGRESQL, allowed=allowed
+            )
+            text = serialize_schema_context(context)
+            assert "(customer_id) -> customers(id)" in text
+            assert "access" not in text
+
+
 class TestSerializer:
     def test_serialize_schema_context_includes_tables_pk_fk(self):
         context = build_schema_context(_make_snapshot(), DatabaseDialect.POSTGRESQL)

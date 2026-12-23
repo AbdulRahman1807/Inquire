@@ -19,6 +19,7 @@ from app.runtime.exceptions import (
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.llm_provider import LLMProviderCreate, LLMProviderRead, LLMProviderUpdate
 from app.services.exceptions import (
+    GENERATION_FAILED_REPLY,
     ConversationAccessDeniedError,
     ConversationConnectionMismatchError,
     ConversationNotFoundError,
@@ -86,7 +87,7 @@ def chat(
         # The reason is in the audit log; it means nothing to the person asking.
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Something went wrong while answering that. Please try again.",
+            detail=GENERATION_FAILED_REPLY,
         ) from exc
     except SQLValidationError as exc:
         raise HTTPException(

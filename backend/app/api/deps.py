@@ -120,11 +120,23 @@ def get_llm_service(
     return LLMService(repository)
 
 
+def get_table_access_service(
+    db: Session = Depends(get_db),
+    role_repository: RoleRepository = Depends(get_role_repository),
+    connection_repository: DatabaseConnectionRepository = Depends(get_database_connection_repository),
+    snapshot_repository: SchemaSnapshotRepository = Depends(get_schema_snapshot_repository),
+) -> TableAccessService:
+    return TableAccessService(
+        RoleTableAccessRepository(db), role_repository, connection_repository, snapshot_repository
+    )
+
+
 def get_context_service(
     snapshot_repository: SchemaSnapshotRepository = Depends(get_schema_snapshot_repository),
     message_repository: MessageRepository = Depends(get_message_repository),
+    table_access_service: TableAccessService = Depends(get_table_access_service),
 ) -> ContextService:
-    return ContextService(snapshot_repository, message_repository)
+    return ContextService(snapshot_repository, message_repository, table_access_service)
 
 
 def get_prompt_service() -> PromptService:
@@ -161,17 +173,6 @@ def get_execution_confirmation_repository(
     db: Session = Depends(get_db),
 ) -> ExecutionConfirmationRepository:
     return ExecutionConfirmationRepository(db)
-
-
-def get_table_access_service(
-    db: Session = Depends(get_db),
-    role_repository: RoleRepository = Depends(get_role_repository),
-    connection_repository: DatabaseConnectionRepository = Depends(get_database_connection_repository),
-    snapshot_repository: SchemaSnapshotRepository = Depends(get_schema_snapshot_repository),
-) -> TableAccessService:
-    return TableAccessService(
-        RoleTableAccessRepository(db), role_repository, connection_repository, snapshot_repository
-    )
 
 
 def get_execution_service(

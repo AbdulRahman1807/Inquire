@@ -11,7 +11,11 @@ from app.models.user import User
 from app.services.context_service import ContextService
 from app.services.conversation_service import ConversationService
 from app.services.database_connection_service import DatabaseConnectionService
-from app.services.exceptions import ConversationConnectionMismatchError, SQLGenerationFailedError
+from app.services.exceptions import (
+    GENERATION_FAILED_REPLY,
+    ConversationConnectionMismatchError,
+    SQLGenerationFailedError,
+)
 from app.services.llm_service import LLMService
 from app.services.prompt_service import PromptService
 
@@ -128,7 +132,7 @@ class SQLGenerationService:
                 provider="",
             )
 
-        schema_context = self.context_service.build_schema_context(connection)
+        schema_context = self.context_service.build_schema_context(connection, current_user)
         prompt = self.prompt_service.build(
             schema_context=schema_context,
             conversation_context=conversation_context,
@@ -140,6 +144,10 @@ class SQLGenerationService:
         try:
             result = generate_sql(runtime_provider, prompt)
         except (LLMProviderCallError, ResponseParseError) as exc:
+            # Saved too, or the question looks unanswered when the chat is reopened.
+            self.conversation_service.add_assistant_message(
+                conversation, content=GENERATION_FAILED_REPLY, generated_sql=None
+            )
             raise SQLGenerationFailedError(str(exc)) from exc
 
         answer = str(result.metadata.get('answer') or result.explanation or '')
@@ -198,7 +206,7 @@ class SQLGenerationService:
             conversation_id, current_user=current_user
         )
 
-        schema_context = self.context_service.build_schema_context(connection)
+        schema_context = self.context_service.build_schema_context(connection, current_user)
         prompt = self.prompt_service.build_repair(
             schema_context=schema_context,
             question=question,

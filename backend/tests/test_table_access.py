@@ -376,6 +376,24 @@ class TestEnforcement:
         assert "You don't have access to public.orders" in refused.json()["detail"]
         assert len(denials(limited)) == 1
 
+    def test_the_model_is_shown_only_the_tables_the_person_may_use(
+        self, ask, limited, superuser, fake_llm_server
+    ):
+        def prompt_for(user, *answers):
+            fake_llm_server["state"].request_bodies.clear()
+            ask(user, *answers)
+            assert len(fake_llm_server["state"].request_bodies) == len(answers)
+            return json.dumps(fake_llm_server["state"].request_bodies[-1])
+
+        everything = prompt_for(superuser, "SELECT 1")
+        assert "public.orders" in everything and "other.customers" in everything
+
+        failed_then_fixed = ("SELECT nope FROM public.customers", "SELECT 1")
+        for answers in (("SELECT 1",), failed_then_fixed):
+            shown = prompt_for(limited, *answers)
+            assert "public.customers" in shown
+            assert "public.orders" not in shown and "other.customers" not in shown
+
     def test_chat_write_is_refused_before_it_is_previewed(self, ask, limited, monkeypatch):
         from app.runtime.executor import SQLExecutor
 

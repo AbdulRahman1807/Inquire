@@ -93,7 +93,7 @@ The app is now up at `http://localhost:5173`.
 1. Register a new account from the frontend's signup page, **or** log in with the `FIRST_SUPERUSER_*` credentials if you set them.
 2. A freshly self-registered user gets the `member` role, which has no permissions — they can log in but see nothing yet. Log in as an admin and assign them a role (Users → Manage roles) such as `plant_floor_viewer` (read-only chat/query access) or `engineer` (read + write access).
 3. Add a database connection under **Connections** (this is the database your team will actually query in natural language — separate from the platform's own Postgres metadata database).
-4. Choose which tables each role may use: **Roles → Edit → Table access**. A role can use no tables until you pick some, and "All tables" also covers tables added later. Superusers are not limited. Picking single tables works on PostgreSQL and MySQL; on SQL Server and Oracle a role needs "All tables". Roles limited to single tables cannot change the database structure.
+4. Choose which tables each role may use: **Roles → Edit → Table access**. A role can use no tables until you pick some, and "All tables" also covers tables added later. Superusers are not limited. The model is only shown the tables the person asking may use. Picking single tables works on PostgreSQL and MySQL; on SQL Server and Oracle a role needs "All tables". Roles limited to single tables cannot change the database structure.
 5. Open the **AI Workspace**, pick that connection, and start asking questions.
 
 ---

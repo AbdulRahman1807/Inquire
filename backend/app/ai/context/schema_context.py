@@ -24,13 +24,25 @@ class TableContext:
 class SchemaContext:
     dialect: str
     tables: list[TableContext] = field(default_factory=list)
+    #: True when tables were left out because the person asking may not use them.
+    limited: bool = False
 
 
-def build_schema_context(snapshot: SchemaSnapshot, dialect: DatabaseDialect) -> SchemaContext:
+def build_schema_context(
+    snapshot: SchemaSnapshot,
+    dialect: DatabaseDialect,
+    *,
+    allowed: set[tuple[str, str]] | None = None,
+) -> SchemaContext:
+    """*allowed* is the (schema, table) pairs to include; None includes every table."""
     tables = []
+    limited = False
 
     for db_schema in snapshot.schemas:
         for table in db_schema.tables:
+            if allowed is not None and (db_schema.name, table.name) not in allowed:
+                limited = True
+                continue
             columns = [
                 f"{col.name} {col.type}{'' if col.nullable else ' NOT NULL'}" for col in table.columns
             ]
@@ -39,6 +51,9 @@ def build_schema_context(snapshot: SchemaSnapshot, dialect: DatabaseDialect) -> 
                 f"({', '.join(fk.constrained_columns)}) -> "
                 f"{fk.referred_table}({', '.join(fk.referred_columns)})"
                 for fk in table.foreign_keys
+                # A key to a table that was left out would name it.
+                if allowed is None
+                or (fk.referred_schema or db_schema.name, fk.referred_table) in allowed
             ]
 
             tables.append(
@@ -51,4 +66,4 @@ def build_schema_context(snapshot: SchemaSnapshot, dialect: DatabaseDialect) -> 
                 )
             )
 
-    return SchemaContext(dialect=dialect.value, tables=tables)
+    return SchemaContext(dialect=dialect.value, tables=tables, limited=limited)
