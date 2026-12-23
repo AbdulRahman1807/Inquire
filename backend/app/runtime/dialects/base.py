@@ -68,6 +68,13 @@ READ_ONLY_MESSAGE = (
 )
 
 
+#: Not the database's own text: MySQL's names the login and its host.
+DATABASE_PERMISSION_MESSAGE = (
+    "The database refused this: the login this connection uses isn't allowed to do it. "
+    "Ask an administrator to check the connection's access."
+)
+
+
 class TimeoutScope(str, enum.Enum):
     """Which statements a database can enforce a server-side time limit on."""
 
@@ -213,7 +220,7 @@ class ExecutionDialect(ABC):
     # Preview
     # ------------------------------------------------------------------
 
-    def preview_blocker(self, conn, *, table: str | None) -> str | None:
+    def preview_blocker(self, conn, *, sql: str) -> str | None:
         """
         Why this specific statement must not be previewed, or None to allow.
 
@@ -225,7 +232,7 @@ class ExecutionDialect(ABC):
 
         Called with an open connection so an implementation can ask the
         database. Fail closed: return a reason whenever the answer is not a
-        confident yes, including when the target table cannot be determined.
+        confident yes, including when the tables cannot be determined.
         Losing a row count costs the user a number; getting this wrong
         applies a write they have not approved.
 

@@ -167,7 +167,7 @@ export const Workspace: React.FC = () => {
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
-                    onClick={() => handleSuggestionClick('Show all active customers ordered by signup date')}
+                    onClick={() => handleSuggestionClick('Which machines are under maintenance?')}
                     className="p-4 rounded-xl bg-white border border-slate-200 hover:border-cyan-400 hover:shadow-md text-left transition-all group dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-cyan-600"
                   >
                     <div className="flex items-center justify-between">
@@ -175,12 +175,12 @@ export const Workspace: React.FC = () => {
                       <span className="text-[10px] text-emerald-600 font-mono font-semibold dark:text-emerald-400">🟢 LOW RISK</span>
                     </div>
                     <p className="text-sm text-slate-800 mt-1 font-medium dark:text-zinc-200">
-                      "Show all active customers ordered by signup date"
+                      "Which machines are under maintenance?"
                     </p>
                   </button>
 
                   <button
-                    onClick={() => handleSuggestionClick('Calculate total revenue and order count for this month')}
+                    onClick={() => handleSuggestionClick('How many defective units has each machine produced?')}
                     className="p-4 rounded-xl bg-white border border-slate-200 hover:border-cyan-400 hover:shadow-md text-left transition-all group dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-cyan-600"
                   >
                     <div className="flex items-center justify-between">
@@ -188,12 +188,12 @@ export const Workspace: React.FC = () => {
                       <span className="text-[10px] text-emerald-600 font-mono font-semibold dark:text-emerald-400">🟢 LOW RISK</span>
                     </div>
                     <p className="text-sm text-slate-800 mt-1 font-medium dark:text-zinc-200">
-                      "Calculate total revenue and order count for this month"
+                      "How many defective units has each machine produced?"
                     </p>
                   </button>
 
                   <button
-                    onClick={() => handleSuggestionClick('Update customer status to VIP for orders over $5000')}
+                    onClick={() => handleSuggestionClick('Set CNC Mill Gamma to active')}
                     className="p-4 rounded-xl bg-white border border-slate-200 hover:border-amber-400 hover:shadow-md text-left transition-all group dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-amber-600"
                   >
                     <div className="flex items-center justify-between">
@@ -201,12 +201,12 @@ export const Workspace: React.FC = () => {
                       <span className="text-[10px] text-amber-600 font-mono font-semibold dark:text-amber-400">🟡 MEDIUM RISK</span>
                     </div>
                     <p className="text-sm text-slate-800 mt-1 font-medium dark:text-zinc-200">
-                      "Update customer status to VIP for orders over $5000"
+                      "Set CNC Mill Gamma to active"
                     </p>
                   </button>
 
                   <button
-                    onClick={() => handleSuggestionClick('Delete inactive user accounts created before 2023')}
+                    onClick={() => handleSuggestionClick('Delete the sensor readings for CNC Mill Gamma')}
                     className="p-4 rounded-xl bg-white border border-slate-200 hover:border-rose-400 hover:shadow-md text-left transition-all group dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-rose-600"
                   >
                     <div className="flex items-center justify-between">
@@ -214,7 +214,7 @@ export const Workspace: React.FC = () => {
                       <span className="text-[10px] text-rose-600 font-mono font-semibold dark:text-rose-400">🔴 HIGH RISK</span>
                     </div>
                     <p className="text-sm text-slate-800 mt-1 font-medium dark:text-zinc-200">
-                      "Delete inactive user accounts created before 2023"
+                      "Delete the sensor readings for CNC Mill Gamma"
                     </p>
                   </button>
                 </div>
@@ -245,7 +245,7 @@ export const Workspace: React.FC = () => {
           <div className="max-w-4xl mx-auto flex items-center space-x-3">
             <div className="flex-1">
               <Input
-                placeholder="Ask SQL questions in plain English (e.g. 'List top 10 products by sales')..."
+                placeholder="Ask SQL questions in plain English (e.g. 'Which parts need reordering?')..."
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {

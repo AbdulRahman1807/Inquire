@@ -3,18 +3,22 @@
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
+from app.models.database_connection import DatabaseDialect
 from app.runtime.dialects.base import (
+    DATABASE_PERMISSION_MESSAGE,
     READ_ONLY_MESSAGE,
     DialectCapabilities,
     ExecutionDialect,
     TimeoutScope,
 )
 from app.runtime.exceptions import (
+    DatabasePermissionError,
     ExecutionError,
     ExecutionTimeoutError,
     LockContentionError,
     ReadOnlyViolationError,
 )
+from app.runtime.table_access import UncheckableSQLError, tables_touched
 
 #: ER_QUERY_TIMEOUT (max_execution_time exceeded) and ER_QUERY_INTERRUPTED
 #: (killed, e.g. by an administrator or a client-side cancel).
@@ -26,6 +30,9 @@ _LOCK_ERRNOS = frozenset({1205, 1213})
 
 #: ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION.
 _READ_ONLY_ERRNO = 1792
+
+#: Access denied to a table, a column, or a privileged operation.
+_PERMISSION_ERRNOS = frozenset({1142, 1143, 1227})
 
 #: Storage engines whose rollback actually undoes a write, so a preview can
 #: measure a statement without applying it. An allow-list on purpose: the
@@ -82,47 +89,74 @@ class MySQLDialect(ExecutionDialect):
         # transaction and is an error once one is open.
         self._set(conn, "START TRANSACTION READ ONLY")
 
-    def preview_blocker(self, conn, *, table: str | None) -> str | None:
+    def preview_blocker(self, conn, *, sql: str) -> str | None:
         """
-        Allow a preview only against a table whose storage engine rolls back.
+        Allow a preview only if every table in the statement rolls back.
 
         MyISAM ignores transactions entirely: the DELETE inside a rolled-back
         transaction is applied and stays applied. Previewing one would delete
         the user's rows while reporting how many it "would" delete -- so the
         engine is checked before anything runs, not after.
 
-        Fails closed on every uncertainty: an undetermined table name, a
-        table the query cannot find, or a lookup that errors all block the
-        preview. The user loses a row count and still gets the confirmation
-        step, which is the half that actually protects them.
+        Every table, not just the one being written to: in a join or a WITH,
+        which one that is depends on more than the first name in the text.
+
+        Fails closed on every uncertainty: SQL whose tables can't be
+        established, a table the query cannot find, or a lookup that errors
+        all block the preview. The user loses a row count and still gets the
+        confirmation step, which is the half that actually protects them.
+
+        A trigger can write to a table the statement never names, so a table
+        with one is not previewed either. MySQL only lists triggers to a
+        login holding the TRIGGER privilege; without it this cannot see them.
         """
-        if not table:
+        try:
+            tables = tables_touched(sql, DatabaseDialect.MYSQL)
+        except UncheckableSQLError:
+            tables = set()
+        if not tables:
             return (
-                "Preview needs to know which table this statement writes to, and that "
+                "Preview needs to know which tables this statement uses, and that "
                 "could not be determined from the SQL."
             )
 
-        row = conn.execute(
-            text(
-                "SELECT ENGINE FROM information_schema.TABLES "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :name"
-            ),
-            {"name": table},
-        ).fetchone()
+        for table in sorted(tables, key=str):
+            where = {"schema": table.schema, "name": table.name}
+            engines = conn.execute(
+                text(
+                    "SELECT ENGINE FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA = COALESCE(:schema, DATABASE()) AND TABLE_NAME = :name"
+                ),
+                where,
+            ).scalars().all()
 
-        if row is None or row[0] is None:
-            return (
-                f"Preview could not confirm the storage engine for '{table}', so the "
-                "statement was not run to measure it."
-            )
+            if not engines or None in engines:
+                return (
+                    f"Preview could not confirm the storage engine for '{table}', so the "
+                    "statement was not run to measure it."
+                )
 
-        engine_name = str(row[0])
-        if engine_name.upper() not in _ROLLBACK_SAFE_ENGINES:
-            return (
-                f"Preview is not available for '{table}': it uses the {engine_name} "
-                "storage engine, which does not roll back, so measuring the change "
-                "would apply it."
-            )
+            for engine_name in engines:
+                if engine_name.upper() not in _ROLLBACK_SAFE_ENGINES:
+                    return (
+                        f"Preview is not available for '{table}': it uses the {engine_name} "
+                        "storage engine, which does not roll back, so measuring the change "
+                        "would apply it."
+                    )
+
+            triggers = conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM information_schema.TRIGGERS "
+                    "WHERE EVENT_OBJECT_SCHEMA = COALESCE(:schema, DATABASE()) "
+                    "AND EVENT_OBJECT_TABLE = :name"
+                ),
+                where,
+            ).scalar()
+            if triggers:
+                return (
+                    f"Preview is not available for '{table}': it has a trigger, which could "
+                    "make a change elsewhere that does not roll back."
+                )
 
         return None
 
@@ -142,6 +176,9 @@ class MySQLDialect(ExecutionDialect):
 
         if errno == _READ_ONLY_ERRNO:
             return ReadOnlyViolationError(READ_ONLY_MESSAGE, original=exc)
+
+        if errno in _PERMISSION_ERRNOS:
+            return DatabasePermissionError(DATABASE_PERMISSION_MESSAGE, original=exc)
 
         if errno in _LOCK_ERRNOS:
             return LockContentionError(

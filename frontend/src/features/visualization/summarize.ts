@@ -12,6 +12,7 @@
  * surfaces it rather than quietly implying totals.
  */
 
+import type { QueryType } from '../../types'
 import { profileColumns, type ColumnProfile } from './inferChartSpec'
 
 export interface NumericSummary {
@@ -171,6 +172,13 @@ export function buildObservations(
  * Returns null when there is nothing worth saying — the row count is already
  * on screen, so repeating it as prose is noise.
  */
+/** What a finished write did. It returns no rows, so resultHeadline would say nothing matched. */
+export function writeHeadline(queryType: QueryType, affectedRows: number): string {
+  if (queryType === 'DDL') return 'The database structure was changed.'
+  const verb = queryType === 'INSERT' ? 'added' : queryType === 'DELETE' ? 'removed' : 'changed'
+  return `${formatNumber(affectedRows)} ${affectedRows === 1 ? 'row' : 'rows'} ${verb}.`
+}
+
 export function resultHeadline(
   columns: string[],
   rows: Record<string, unknown>[],

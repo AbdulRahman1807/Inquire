@@ -782,7 +782,9 @@ def _build_write_preview(result: PreviewResult, statement_type: StatementType) -
     than left to each client to phrase differently.
     """
     verb, preposition = _PREVIEW_PHRASING.get(statement_type, ("affect", "in"))
-    location = f" {preposition} {result.target_table}" if result.target_table else ""
+    # Without the schema: "machines", not "public.machines".
+    table = result.target_table.rsplit(".", 1)[-1] if result.target_table else None
+    location = f" {preposition} {table}" if table else ""
 
     if result.error:
         summary = f"This statement would fail: {result.error}"

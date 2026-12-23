@@ -297,7 +297,7 @@ class SQLExecutor:
             # because on some databases rollback is a property of the table
             # rather than the server -- a MyISAM table would keep the change
             # this method exists to avoid making. Any uncertainty blocks.
-            blocker = dialect.preview_blocker(conn, table=table)
+            blocker = dialect.preview_blocker(conn, sql=sql)
             if blocker is not None:
                 return PreviewResult(target_table=table, unavailable_reason=blocker)
 

@@ -7,7 +7,13 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { buildObservations, formatNumber, resultHeadline, summariseColumns } from './summarize'
+import {
+  buildObservations,
+  formatNumber,
+  resultHeadline,
+  summariseColumns,
+  writeHeadline,
+} from './summarize'
 
 const rows = (...values: Record<string, unknown>[]) => values
 
@@ -91,6 +97,19 @@ describe('buildObservations', () => {
   it('stays quiet when there is nothing worth saying', () => {
     const data = rows({ v: 1 }, { v: 2 }, { v: 3 })
     expect(buildObservations(summariseColumns(['v'], data), 3, false)).toEqual([])
+  })
+})
+
+describe('writeHeadline', () => {
+  it('says what the write did instead of that nothing matched', () => {
+    expect(writeHeadline('UPDATE', 1)).toBe('1 row changed.')
+    expect(writeHeadline('DELETE', 1247)).toBe('1,247 rows removed.')
+    expect(writeHeadline('INSERT', 2)).toBe('2 rows added.')
+    expect(writeHeadline('UPDATE', 0)).toBe('0 rows changed.')
+  })
+
+  it('does not count rows for a structure change', () => {
+    expect(writeHeadline('DDL', 0)).toBe('The database structure was changed.')
   })
 })
 

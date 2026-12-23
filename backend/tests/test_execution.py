@@ -1662,6 +1662,28 @@ class TestWritePreviewSummary:
         assert "not remove any rows" in summary
         assert "nothing matches" in summary
 
+    def test_the_schema_is_left_out_of_the_sentence(self):
+        assert (
+            self._summary(rows_affected=1, target_table="public.machines")
+            == "This will remove 1 row from machines."
+        )
+
+    @pytest.mark.parametrize(
+        ("sql", "expected"),
+        [
+            ("UPDATE machines SET a = 1", "machines"),
+            ("UPDATE public.machines SET a = 1", "public.machines"),
+            ("DELETE FROM public . machines AS m WHERE m.a = 1", "public.machines"),
+            ('UPDATE "public"."My Table" SET a = 1', "public.My Table"),
+            ("INSERT INTO `plant`.`parts` (a) VALUES (1)", "plant.parts"),
+            ("DELETE FROM (SELECT 1) x", None),
+        ],
+    )
+    def test_the_target_table_is_read_with_its_schema(self, sql, expected):
+        from app.runtime.classifier import target_table
+
+        assert target_table(sql) == expected
+
     def test_unknown_table_omits_the_location(self):
         assert self._summary(rows_affected=5) == "This will remove 5 rows."
 

@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, text
 from app.models.audit_log import AuditLog
 from app.runtime.classifier import StatementType, classify
 from app.runtime.exceptions import (
+    DatabasePermissionError,
     ReadOnlyViolationError,
     SyntaxExecutionError,
     UnsupportedOperationError,
@@ -87,6 +88,24 @@ class TestSelectCannotChangeAnything:
         with pytest.raises(SyntaxExecutionError):
             _select(probe, _HIDDEN_DELETE_IN_SUBQUERY)
         assert _rows(probe) == 5
+
+
+class TestTheDatabasesOwnRefusal:
+    def test_it_is_reported_as_permission_not_syntax(self, probe):
+        role = "ro_probe_nobody"
+        with probe.begin() as conn:
+            conn.execute(text(f"DROP ROLE IF EXISTS {role}"))
+            conn.execute(text(f"CREATE ROLE {role}"))
+        limited = create_engine(
+            probe.url, connect_args={"options": f"-c role={role}"}
+        )
+        try:
+            with pytest.raises(DatabasePermissionError, match="isn't allowed"):
+                _select(limited, "SELECT * FROM ro_probe")
+        finally:
+            limited.dispose()
+            with probe.begin() as conn:
+                conn.execute(text(f"DROP ROLE {role}"))
 
 
 class TestWritesAreOneStatementToo:

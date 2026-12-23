@@ -51,7 +51,7 @@ The API is now up at `http://localhost:8000`, with interactive docs at `http://l
 
 ### Connecting an LLM provider
 
-LLM providers are not configured via environment variables — they're a platform resource, stored in the database and managed by an admin at runtime. Once logged in as an admin, either use the **Admin → Providers** area in the app, or call the API directly from `/docs`:
+LLM providers are not configured via environment variables — they're a platform resource, stored in the database and managed by an admin at runtime. Once logged in as an admin, call the API from `/docs` (there is no screen for this in the app yet):
 
 ```
 POST /ai/providers
@@ -60,7 +60,7 @@ POST /ai/providers
   "provider_type": "openai_compatible",
   "base_url": "https://api.groq.com/openai/v1",
   "api_key": "<your key>",
-  "model": "llama-3.3-70b-versatile",
+  "model": "openai/gpt-oss-120b",
   "is_active": true
 }
 ```
@@ -183,7 +183,7 @@ The gaps are properties of the databases, not omissions:
 
 - **MySQL gives no plan for a write.** SELECT and EXPLAIN both run in the database's own read-only mode. PostgreSQL still returns the plan of an `UPDATE` there without running it; MySQL refuses.
 - **MySQL cannot bound a runaway write.** `max_execution_time` applies to read-only SELECTs; no session variable will stop a long-running `UPDATE`. Demonstrated by `test_a_slow_write_runs_past_its_timeout`.
-- **MySQL previews InnoDB tables only.** Preview relies on a rollback undoing the statement. InnoDB does; MyISAM, MEMORY, ARCHIVE and CSV ignore transactions entirely, so a preview there would apply the change it was measuring. The target table's storage engine is checked before anything runs, and any uncertainty — including a table name that couldn't be determined — blocks the preview. Losing the count never costs you the confirmation step.
+- **MySQL previews InnoDB tables only.** Preview relies on a rollback undoing the statement. InnoDB does; MyISAM, MEMORY, ARCHIVE and CSV ignore transactions entirely, so a preview there would apply the change it was measuring. The storage engine of every table in the statement is checked before anything runs, and any uncertainty — including tables that couldn't be determined — blocks the preview. So does a trigger, which could write to a table the statement never names; MySQL only shows triggers to a login with the `TRIGGER` privilege. Losing the count never costs you the confirmation step.
 - **SQL Server has no server-side statement timeout at all.** A client-side driver timeout stops this process waiting; the query keeps running on the server holding its locks.
 
 Known gap, not a database limitation: **MariaDB's timeout path is written but untested.** MariaDB reports as dialect `mysql` yet spells the variable `max_statement_time`, in seconds rather than milliseconds; that branch exists and is unit-tested, but no real MariaDB has ever run this suite. Everything verified above was verified against MySQL.

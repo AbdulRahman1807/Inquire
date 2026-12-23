@@ -3,12 +3,14 @@
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.runtime.dialects.base import (
+    DATABASE_PERMISSION_MESSAGE,
     READ_ONLY_MESSAGE,
     DialectCapabilities,
     ExecutionDialect,
     TimeoutScope,
 )
 from app.runtime.exceptions import (
+    DatabasePermissionError,
     ExecutionError,
     ExecutionTimeoutError,
     LockContentionError,
@@ -25,6 +27,9 @@ _LOCK_CODES = frozenset({"40P01", "55P03", "40001"})
 
 #: read_only_sql_transaction.
 _READ_ONLY_CODE = "25006"
+
+#: insufficient_privilege.
+_PERMISSION_CODE = "42501"
 
 
 class PostgresDialect(ExecutionDialect):
@@ -89,6 +94,9 @@ class PostgresDialect(ExecutionDialect):
         # InternalError.
         if self._vendor_code(exc) == _READ_ONLY_CODE:
             return ReadOnlyViolationError(READ_ONLY_MESSAGE, original=exc)
+
+        if self._vendor_code(exc) == _PERMISSION_CODE:
+            return DatabasePermissionError(DATABASE_PERMISSION_MESSAGE, original=exc)
 
         if not isinstance(exc, OperationalError):
             return None

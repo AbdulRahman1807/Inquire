@@ -201,6 +201,15 @@ class ReadOnlyViolationError(ExecutionError):
     """
 
 
+class DatabasePermissionError(ExecutionError):
+    """
+    The connection's own database login is not allowed to do this.
+
+    Separate from InsufficientRuntimePermissionsError, which is Inquire
+    refusing the user. Not repairable: different SQL would not help.
+    """
+
+
 class ExecutionTimeoutError(ExecutionError):
     """
     The query exceeded the configured statement timeout.

@@ -134,11 +134,11 @@ class TestCapabilityHonesty:
         no dialect-level flag can express. preview_blocker has the last word,
         and must refuse when it cannot identify the table.
         """
-        assert get_dialect("mysql").preview_blocker(None, table=None) is not None
+        assert get_dialect("mysql").preview_blocker(None, sql="DELETE FROM") is not None
 
     def test_dialects_with_uniform_rollback_do_not_block(self):
         """Postgres rolls back the same way regardless of table."""
-        assert get_dialect("postgresql").preview_blocker(None, table="anything") is None
+        assert get_dialect("postgresql").preview_blocker(None, sql="DELETE FROM anything") is None
 
     def test_a_new_dialect_starts_out_claiming_nothing(self):
         """
