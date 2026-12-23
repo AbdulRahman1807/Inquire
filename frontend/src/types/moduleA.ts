@@ -116,6 +116,17 @@ export type AuthSession = {
 // UI (still mock-backed today) already expects.
 // ---------------------------------------------------------------------------
 
+export type TableName = {
+  schema_name: string
+  table_name: string
+}
+
+/** The tables a role may use on one connection. */
+export type TableAccess = {
+  all_tables: boolean
+  tables: TableName[]
+}
+
 export type BackendPermission = {
   id: string
   code: string

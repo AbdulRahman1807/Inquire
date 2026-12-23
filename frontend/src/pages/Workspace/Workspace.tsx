@@ -8,6 +8,7 @@ import { Input } from '../../components/common/Input';
 import { Button } from '../../components/ui/Button';
 import { SendIcon, SparklesIcon, DatabaseIcon } from '../../components/common/Icons';
 import { useToast } from '../../components/common/ToastContext';
+import { requiresConfirmation } from '../../features/workspace/adapters';
 import { useWorkspace } from '../../features/workspace/useWorkspace';
 
 export const Workspace: React.FC = () => {
@@ -56,29 +57,29 @@ export const Workspace: React.FC = () => {
     onSendMessage(text);
   };
 
+  // Announced only once the server says it ran. A failure needs no toast: it
+  // is shown on the message itself.
+  const executeAndNotify = async (msg: Message) => {
+    const executed = await onExecuteQuery(msg.id);
+    if (executed) {
+      addToast('Query executed', `${msg.sqlReview?.queryType} statement completed`, 'success');
+    }
+  };
+
   const handleExecuteClick = (msgId: string) => {
     const msg = messages.find((m) => m.id === msgId);
     if (!msg || !msg.sqlReview) return;
 
-    const isDangerous =
-      msg.sqlReview.riskLevel === 'HIGH' ||
-      msg.sqlReview.riskLevel === 'CRITICAL' ||
-      msg.sqlReview.queryType === 'UPDATE' ||
-      msg.sqlReview.queryType === 'DELETE' ||
-      msg.sqlReview.queryType === 'DDL';
-
-    if (isDangerous) {
+    if (requiresConfirmation(msg.sqlReview.queryType)) {
       setPendingConfirmationMessage(msg);
     } else {
-      onExecuteQuery(msgId);
-      addToast('Query Executed', 'Executed SELECT statement successfully', 'success');
+      executeAndNotify(msg);
     }
   };
 
   const handleModalConfirmExecution = () => {
     if (pendingConfirmationMessage) {
-      onExecuteQuery(pendingConfirmationMessage.id);
-      addToast('High Risk Executed', 'Action confirmed & database updated', 'warning');
+      executeAndNotify(pendingConfirmationMessage);
       setPendingConfirmationMessage(null);
     }
   };

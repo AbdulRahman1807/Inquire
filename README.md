@@ -93,7 +93,8 @@ The app is now up at `http://localhost:5173`.
 1. Register a new account from the frontend's signup page, **or** log in with the `FIRST_SUPERUSER_*` credentials if you set them.
 2. A freshly self-registered user gets the `member` role, which has no permissions — they can log in but see nothing yet. Log in as an admin and assign them a role (Users → Manage roles) such as `plant_floor_viewer` (read-only chat/query access) or `engineer` (read + write access).
 3. Add a database connection under **Connections** (this is the database your team will actually query in natural language — separate from the platform's own Postgres metadata database).
-4. Open the **AI Workspace**, pick that connection, and start asking questions.
+4. Choose which tables each role may use: **Roles → Edit → Table access**. A role can use no tables until you pick some, and "All tables" also covers tables added later. Superusers are not limited. Picking single tables works on PostgreSQL and MySQL; on SQL Server and Oracle a role needs "All tables". Roles limited to single tables cannot change the database structure.
+5. Open the **AI Workspace**, pick that connection, and start asking questions.
 
 ---
 
@@ -171,15 +172,16 @@ Defaults are `127.0.0.1:3306`, overridable with `TEST_MYSQL_HOST`, `TEST_MYSQL_P
 
 Support means a hand-written execution dialect whose capabilities have been checked against a real server — not "SQLAlchemy has a driver for it". Databases outside this list are refused rather than approximated, because a connection that succeeds reads as one this system stands behind.
 
-| Database | Bounds runaway reads | Bounds runaway **writes** | Previews a write before it runs | EXPLAIN | Verified against a real server |
-|---|---|---|---|---|---|
-| **PostgreSQL** | ✅ | ✅ | ✅ | ✅ | ✅ full suite |
-| **MySQL / MariaDB** | ✅ | ❌ | ✅ InnoDB only | ✅ | ✅ `tests/test_dialect_mysql.py` |
-| **SQL Server** | ❌ | ❌ | ❌ | ❌ | ❌ code only |
-| **Oracle** | ❌ | ❌ | ❌ | ❌ | ❌ code only |
+| Database | Reads run in read-only mode | Bounds runaway reads | Bounds runaway **writes** | Previews a write before it runs | EXPLAIN | Verified against a real server |
+|---|---|---|---|---|---|---|
+| **PostgreSQL** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ full suite |
+| **MySQL / MariaDB** | ✅ | ✅ | ❌ | ✅ InnoDB only | ✅ | ✅ `tests/test_dialect_mysql.py` |
+| **SQL Server** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ code only |
+| **Oracle** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ code only |
 
 The gaps are properties of the databases, not omissions:
 
+- **MySQL gives no plan for a write.** SELECT and EXPLAIN both run in the database's own read-only mode. PostgreSQL still returns the plan of an `UPDATE` there without running it; MySQL refuses.
 - **MySQL cannot bound a runaway write.** `max_execution_time` applies to read-only SELECTs; no session variable will stop a long-running `UPDATE`. Demonstrated by `test_a_slow_write_runs_past_its_timeout`.
 - **MySQL previews InnoDB tables only.** Preview relies on a rollback undoing the statement. InnoDB does; MyISAM, MEMORY, ARCHIVE and CSV ignore transactions entirely, so a preview there would apply the change it was measuring. The target table's storage engine is checked before anything runs, and any uncertainty — including a table name that couldn't be determined — blocks the preview. Losing the count never costs you the confirmation step.
 - **SQL Server has no server-side statement timeout at all.** A client-side driver timeout stops this process waiting; the query keeps running on the server holding its locks.

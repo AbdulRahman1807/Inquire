@@ -7,7 +7,8 @@ Pipeline order:
   1. Load DatabaseConnection (read-only, via repository)
   2. Build engine via connector registry (reuses existing connector logic)
   3. Validate SQL (SQLValidator)
-  4. Check runtime permissions (RuntimePermissionChecker)
+  4. Check runtime permissions (RuntimePermissionChecker), then that every
+     table the statement touches was granted to the caller (TableAccessService)
   5. Confirmation gate — destructive statements stop here unless they carry
      a valid single-use token (see _issue_confirmation/_consume_confirmation)
   6. Persist PENDING execution record (with a validation/permission snapshot)
@@ -53,7 +54,9 @@ from app.runtime.exceptions import (
     ExecutionError,
     ExecutionTimeoutError,
     InsufficientRuntimePermissionsError,
+    SQLRuntimeError,
     SQLValidationError,
+    TableAccessDeniedError,
 )
 from app.runtime.executor import SQLExecutor
 from app.runtime.formatter import ResultFormatter
@@ -72,6 +75,7 @@ from app.schemas.execution import (
 )
 from app.services.audit_service import AuditService
 from app.services.exceptions import DatabaseConnectionNotFoundError, MessageAlreadyExecutedError
+from app.services.table_access_service import TableAccessService
 
 
 class ExecutionService:
@@ -97,6 +101,7 @@ class ExecutionService:
         connection_repository: DatabaseConnectionRepository,
         execution_repository: QueryExecutionRepository,
         audit_service: AuditService,
+        table_access_service: TableAccessService,
         confirmation_repository: ExecutionConfirmationRepository | None = None,
         validator: SQLValidator | None = None,
         permission_checker: RuntimePermissionChecker | None = None,
@@ -106,6 +111,7 @@ class ExecutionService:
         self._connections = connection_repository
         self._executions = execution_repository
         self._audit_service = audit_service
+        self._table_access = table_access_service
         self._confirmations = confirmation_repository
         # Allow injection of collaborators for testability; default to real impls.
         self._validator = validator or SQLValidator()
@@ -161,7 +167,26 @@ class ExecutionService:
         statement_type = StatementType(validation.statement_type)
 
         # --- Permission check -------------------------------------------
-        self._permission_checker.check(statement_type, request.granted_permissions)
+        try:
+            self._permission_checker.check(statement_type, request.granted_permissions)
+        except InsufficientRuntimePermissionsError as exc:
+            self._audit_service.record_permission_denied(
+                actor_id=current_user.id,
+                connection_id=connection.id,
+                sql=request.sql_generation_result.sql,
+                statement_type=statement_type.value,
+                required_permission=exc.required,
+                message_id=request.message_id,
+            )
+            raise
+
+        self.check_table_access(
+            connection.id,
+            sql=request.sql_generation_result.sql,
+            statement_type=statement_type,
+            current_user=current_user,
+            message_id=request.message_id,
+        )
 
         # --- Confirmation gate ------------------------------------------
         # Before any engine is built or any record is written: a challenge
@@ -260,11 +285,11 @@ class ExecutionService:
         """
         Run EXPLAIN [ANALYZE] on the SQL in *request*.
 
-        The EXPLAIN result is not persisted to execution history (it's
-        a read-only introspection operation with no data side-effects).
+        Runs read-only, so ANALYZE on a write is refused by the database.
+        The result is not persisted to execution history, but the request is
+        audited, blocked attempts included.
         """
         connection = self._get_connection(connection_id)
-        engine = self._build_engine(connection)
 
         # Validate (must be a DML statement)
         validation = self._validator.validate(request.sql_generation_result.sql)
@@ -273,8 +298,16 @@ class ExecutionService:
 
         # Explain requires its own permission
         self._permission_checker.check_explain(request.granted_permissions)
+        self.check_table_access(
+            connection.id,
+            sql=request.sql_generation_result.sql,
+            statement_type=StatementType(validation.statement_type),
+            current_user=current_user,
+        )
 
+        engine = self._build_engine(connection)
         timeout = request.timeout_seconds or settings.execution_timeout_seconds
+        status, error = "error", None
 
         try:
             explain_result = self._executor.explain(
@@ -283,10 +316,56 @@ class ExecutionService:
                 analyze=request.analyze,
                 timeout_seconds=timeout,
             )
+            status = "success"
+        except SQLRuntimeError as exc:
+            error = str(exc)
+            raise
         finally:
             engine.dispose()
+            self._audit_service.record_event(
+                event_type="SQL_EXPLAINED",
+                actor_id=current_user.id,
+                resource_id=connection.id,
+                metadata={
+                    "sql": request.sql_generation_result.sql,
+                    "statement_type": validation.statement_type,
+                    "analyze": request.analyze,
+                    "status": status,
+                    "error": error,
+                },
+            )
 
         return ExecutionResponse(**self._formatter.format_explain(explain_result))
+
+    def check_table_access(
+        self,
+        connection_id: UUID,
+        *,
+        sql: str,
+        statement_type: StatementType,
+        current_user: User,
+        message_id: UUID | None = None,
+    ) -> None:
+        """
+        Refuse, and audit, a statement that touches a table the caller was
+        not given. Public because the chat pipeline has to ask before it
+        previews a write; everything else here asks for itself.
+        """
+        connection = self._get_connection(connection_id)
+        try:
+            self._table_access.check(
+                current_user, connection, sql=sql, statement_type=statement_type
+            )
+        except TableAccessDeniedError as exc:
+            self._audit_service.record_permission_denied(
+                actor_id=current_user.id,
+                connection_id=connection.id,
+                sql=sql,
+                statement_type=statement_type.value,
+                required_permission=exc.required,
+                message_id=message_id,
+            )
+            raise
 
     def get_history(
         self,
@@ -346,6 +425,8 @@ class ExecutionService:
         destructive statement for confirmation without going through
         execute_sql at all. The raw /execute path gets the same thing folded
         into its confirmation challenge.
+
+        Checks no permissions: the caller must have done that first.
         """
         connection = self._get_connection(connection_id)
         return self._preview_for(connection, sql=sql, statement_type=statement_type,
@@ -660,6 +741,7 @@ class ExecutionService:
             metadata={
                 "execution_id": str(record.id),
                 "message_id": str(record.message_id) if record.message_id else None,
+                "sql": record.sql,
                 "status": record.status.value,
                 "statement_type": record.statement_type.value,
                 "duration_ms": record.duration_ms,

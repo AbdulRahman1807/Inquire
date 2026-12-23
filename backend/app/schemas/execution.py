@@ -111,7 +111,9 @@ class ExplainRequest(BaseModel):
 
     analyze: bool = Field(
         default=False,
-        description="If True, runs EXPLAIN ANALYZE (actually executes the query).",
+        description=(
+            "If True, runs EXPLAIN ANALYZE (actually executes the query, read-only)."
+        ),
     )
 
     timeout_seconds: int | None = Field(default=None, ge=1, le=300)

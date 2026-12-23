@@ -17,6 +17,7 @@ import pytest
 
 from app.runtime.classifier import StatementType
 from app.runtime.confirmation import requires_confirmation
+from tests.grants import grant_tables
 
 
 def _connection_payload(target_db_params, **overrides):
@@ -50,6 +51,7 @@ def _make_ready_connection(client, auth_header, user, target_db_params):
         "/connections", json=_connection_payload(target_db_params), headers=auth_header(user)
     ).json()["id"]
     client.post(f"/connections/{conn_id}/refresh", headers=auth_header(user))
+    grant_tables(user, conn_id)
     return conn_id
 
 
@@ -372,14 +374,23 @@ class TestOrchestrationConfirmationFlow:
         message = db_session.get(Message, message_id)
         original_sql = message.generated_sql
 
+        from app.api.deps import get_table_access_service
         from app.repositories.execution_confirmation_repository import (
             ExecutionConfirmationRepository,
         )
+        from app.repositories.role_repository import RoleRepository
+        from app.repositories.schema_snapshot_repository import SchemaSnapshotRepository
 
         service = ExecutionService(
             connection_repository=DatabaseConnectionRepository(db_session),
             execution_repository=QueryExecutionRepository(db_session),
             audit_service=AuditService(AuditLogRepository(db_session)),
+            table_access_service=get_table_access_service(
+                db_session,
+                RoleRepository(db_session),
+                DatabaseConnectionRepository(db_session),
+                SchemaSnapshotRepository(db_session),
+            ),
             confirmation_repository=ExecutionConfirmationRepository(db_session),
         )
 
@@ -747,6 +758,67 @@ class TestOrchestrationPermissions:
         )
         assert response.status_code == 403
 
+    def test_forbidden_write_is_refused_before_it_is_previewed(
+        self, client, superuser, make_role, make_user, auth_header, target_db_params, fake_llm_server
+    ):
+        """
+        A preview really runs the statement and rolls it back, so it must not
+        happen for someone who isn't allowed to run it. The sequence is the
+        evidence: a rolled-back INSERT still consumes an id, so an untouched
+        sequence means the statement never reached the database.
+        """
+        from sqlalchemy import create_engine, text
+
+        role = make_role(
+            permission_codes=[
+                "connections:read",
+                "connections:write",
+                "connections:refresh",
+                "ai:chat",
+                "conversations:read",
+                "conversations:write",
+                "execution:select",
+            ]
+        )
+        user = make_user(roles=[role])
+        conn_id = _make_ready_connection(client, auth_header, user, target_db_params)
+        client.post("/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser))
+        fake_llm_server["state"].response_content = json.dumps(
+            {
+                "sql": f"INSERT INTO customers (email) VALUES ('{uuid.uuid4().hex}@example.com')",
+                "explanation": "Adds a customer.",
+            }
+        )
+
+        target = create_engine(
+            "postgresql+psycopg://{username}:{password}@{host}:{port}/{database}".format(
+                **target_db_params
+            )
+        )
+
+        def sequence_state():
+            with target.connect() as conn:
+                return tuple(
+                    conn.execute(text("SELECT last_value, is_called FROM customers_id_seq")).one()
+                )
+
+        try:
+            before = sequence_state()
+            response = client.post(
+                "/ai/chat",
+                json={"connection_id": conn_id, "message": "Add a customer."},
+                headers=auth_header(user),
+            )
+            after = sequence_state()
+        finally:
+            target.dispose()
+
+        assert response.status_code == 403
+        assert response.json()["detail"] == (
+            "You don't have permission to add data. Ask an administrator if you need access."
+        )
+        assert after == before
+
     def test_confirm_on_someone_elses_conversation_is_403(
         self, client, ai_user, superuser, make_role, make_user, auth_header, target_db_params, fake_llm_server
     ):
@@ -769,6 +841,225 @@ class TestOrchestrationPermissions:
             f"/ai/chat/{chat_resp['message_id']}/confirm", headers=auth_header(other_user)
         )
         assert response.status_code == 403
+
+
+class TestJudgePlace:
+    """Where the future judge model sits: after the permission checks, before the database."""
+
+    @pytest.fixture
+    def judged(self, monkeypatch):
+        """Records what the judge is asked. It answers with ``judged.verdict``."""
+        from types import SimpleNamespace
+
+        from app.ai.judge import SQLJudge, Verdict
+
+        seen = SimpleNamespace(calls=[], verdict=Verdict.RUN)
+
+        def judge(self, *, question, sql):
+            seen.calls.append((question, sql))
+            return seen.verdict
+
+        monkeypatch.setattr(SQLJudge, "judge", judge)
+        return seen
+
+    def _ask(self, client, auth_header, user, conn_id, question):
+        return client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": question},
+            headers=auth_header(user),
+        )
+
+    def _ready(self, client, auth_header, user, superuser, target_db_params, fake_llm_server, *sqls):
+        conn_id = _make_ready_connection(client, auth_header, user, target_db_params)
+        client.post(
+            "/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser)
+        )
+        fake_llm_server["state"].response_queue = [
+            json.dumps({"sql": sql, "explanation": "An answer."}) for sql in sqls
+        ]
+        return conn_id
+
+    def test_nothing_reaches_the_database_unless_the_verdict_is_run(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, judged,
+        monkeypatch,
+    ):
+        from app.ai.judge import Verdict
+        from app.services.execution_service import ExecutionService
+
+        reached = []
+        monkeypatch.setattr(ExecutionService, "execute_sql", lambda *a, **k: reached.append("execute"))
+        monkeypatch.setattr(ExecutionService, "preview_write", lambda *a, **k: reached.append("preview"))
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server,
+            "SELECT id FROM customers",
+            "DELETE FROM customers",
+        )
+
+        for verdict in (Verdict.CLARIFY, Verdict.REFUSE):
+            judged.verdict = verdict
+            with pytest.raises(NotImplementedError):
+                self._ask(client, auth_header, ai_user, conn_id, "Do something.")
+
+        assert len(judged.calls) == 2
+        assert reached == []
+
+    def test_a_write_is_judged_once_and_not_again_on_confirm(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, judged
+    ):
+        sql = "DELETE FROM customers WHERE id = -1"
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server, sql
+        )
+
+        body = self._ask(client, auth_header, ai_user, conn_id, "Delete customer -1.").json()
+        assert body["status"] == "confirmation_required"
+        confirmed = client.post(
+            f"/ai/chat/{body['message_id']}/confirm", headers=auth_header(ai_user)
+        )
+
+        assert confirmed.json()["status"] == "executed"
+        assert judged.calls == [("Delete customer -1.", sql)]
+
+    def test_a_corrected_statement_is_judged_against_the_original_question(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, judged
+    ):
+        conn_id = self._ready(
+            client, auth_header, ai_user, superuser, target_db_params, fake_llm_server,
+            "SELECT no_such_column FROM customers",
+            "SELECT id FROM customers",
+        )
+
+        body = self._ask(client, auth_header, ai_user, conn_id, "Show customers.").json()
+
+        assert body["status"] == "executed"
+        assert judged.calls == [
+            ("Show customers.", "SELECT no_such_column FROM customers"),
+            ("Show customers.", "SELECT id FROM customers"),
+        ]
+
+    def test_forbidden_sql_is_refused_without_asking_the_judge(
+        self, client, make_role, make_user, superuser, auth_header, target_db_params,
+        fake_llm_server, judged,
+    ):
+        role = make_role(
+            permission_codes=[
+                "connections:read",
+                "connections:write",
+                "connections:refresh",
+                "ai:chat",
+                "conversations:read",
+                "conversations:write",
+                "execution:select",
+            ]
+        )
+        user = make_user(roles=[role])
+        conn_id = self._ready(
+            client, auth_header, user, superuser, target_db_params, fake_llm_server,
+            "DELETE FROM customers",
+            "SELECT * FROM orders",
+        )
+        client.put(
+            f"/roles/{role.id}/table-access/{conn_id}",
+            json={"tables": [{"schema_name": "public", "table_name": "customers"}]},
+            headers=auth_header(superuser),
+        )
+
+        # Not allowed to delete, then not allowed to use that table.
+        assert self._ask(client, auth_header, user, conn_id, "Delete all.").status_code == 403
+        assert self._ask(client, auth_header, user, conn_id, "Show orders.").status_code == 403
+        assert judged.calls == []
+
+
+class TestAuditTrailAnswersWhoAskedWhat:
+    """
+    The audit log has to stand on its own: a user can delete their chat, and
+    the question must not disappear with it.
+    """
+
+    @staticmethod
+    def _events(db_session, user):
+        from app.models.audit_log import AuditLog
+
+        rows = db_session.query(AuditLog).filter(AuditLog.actor_id == user.id).all()
+        return {row.event_type: row for row in rows}
+
+    def test_question_and_sql_survive_deleting_the_chat(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, db_session
+    ):
+        conn_id = _make_ready_connection(client, auth_header, ai_user, target_db_params)
+        client.post("/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser))
+        sql = "SELECT id, name FROM customers"
+        fake_llm_server["state"].response_content = json.dumps({"sql": sql, "explanation": "x"})
+
+        body = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Who are our customers?"},
+            headers=auth_header(ai_user),
+        ).json()
+        deleted = client.delete(
+            f"/conversations/{body['conversation_id']}", headers=auth_header(ai_user)
+        )
+        assert deleted.status_code == 204
+
+        events = self._events(db_session, ai_user)
+        assert events["CHAT_CREATED"].event_metadata["question"] == "Who are our customers?"
+        generated, executed = events["SQL_GENERATED"], events["QUERY_EXECUTED"]
+        assert generated.event_metadata["question"] == "Who are our customers?"
+        assert executed.event_metadata["sql"] == sql
+        # What ties the question to the statement that ran.
+        assert executed.event_metadata["message_id"] == str(generated.resource_id)
+
+    def test_question_is_recorded_when_no_sql_could_be_generated(
+        self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server, db_session
+    ):
+        conn_id = _make_ready_connection(client, auth_header, ai_user, target_db_params)
+        client.post("/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser))
+        fake_llm_server["state"].response_content = "not json"
+
+        response = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Who are our customers?"},
+            headers=auth_header(ai_user),
+        )
+        assert response.status_code == 502
+        events = self._events(db_session, ai_user)
+        assert events["CHAT_CREATED"].event_metadata["question"] == "Who are our customers?"
+
+    def test_a_refused_statement_is_recorded(
+        self, client, superuser, make_role, make_user, auth_header, target_db_params, fake_llm_server, db_session
+    ):
+        role = make_role(
+            permission_codes=[
+                "connections:read",
+                "connections:write",
+                "connections:refresh",
+                "ai:chat",
+                "execution:select",
+            ]
+        )
+        user = make_user(roles=[role])
+        conn_id = _make_ready_connection(client, auth_header, user, target_db_params)
+        client.post("/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser))
+        fake_llm_server["state"].response_content = json.dumps(
+            {"sql": "DELETE FROM customers", "explanation": "x"}
+        )
+
+        response = client.post(
+            "/ai/chat",
+            json={"connection_id": conn_id, "message": "Delete every customer."},
+            headers=auth_header(user),
+        )
+        assert response.status_code == 403
+
+        events = self._events(db_session, user)
+        denied = events["PERMISSION_DENIED"]
+        assert denied.event_metadata == {
+            "message_id": str(events["SQL_GENERATED"].resource_id),
+            "statement_type": "DELETE",
+            "required_permission": "execution:delete",
+            "sql": "DELETE FROM customers",
+        }
+        assert str(denied.resource_id) == conn_id
 
 
 class TestOrchestrationErrorPaths:

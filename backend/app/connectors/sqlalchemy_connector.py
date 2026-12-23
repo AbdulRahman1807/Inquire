@@ -1,8 +1,11 @@
 import time
 
-from sqlalchemy import URL, create_engine, inspect, text
+import sqlglot
+from sqlalchemy import URL, Enum, create_engine, inspect, text
 from sqlalchemy.engine import Engine, Inspector
 from sqlalchemy.exc import SQLAlchemyError
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 from app.connectors.base import (
     BaseConnector,
@@ -15,6 +18,62 @@ from app.connectors.base import (
     TableMetadata,
 )
 from app.runtime.dialects import get_dialect
+
+#: Length of database_columns.type, where the text built below is stored.
+_MAX_TYPE_LENGTH = 255
+
+
+def _unwrap(node: exp.Expression) -> exp.Expression:
+    """Strip the casts, brackets and charset markers databases add to a CHECK."""
+    while isinstance(node, (exp.Cast, exp.Paren, exp.Introducer)):
+        node = node.expression if isinstance(node, exp.Introducer) else node.this
+    return node
+
+
+def allowed_values(check: str, parser: str) -> tuple[str, list[str]] | None:
+    """
+    The column and its values, if *check* is exactly "column IN (strings)".
+
+    Anything else returns None. A rule only partly understood would tell the
+    model that a value which does exist isn't there.
+    """
+    try:
+        rule = _unwrap(sqlglot.parse_one(check, dialect=parser))
+    except SqlglotError:
+        return None
+
+    if isinstance(rule, exp.In):
+        options = rule.expressions
+    elif isinstance(rule, exp.EQ) and isinstance(rule.expression, exp.Any):
+        # PostgreSQL stores IN (...) as = ANY (ARRAY[...]).
+        options = _unwrap(rule.expression.this).expressions
+    else:
+        return None
+
+    column = _unwrap(rule.this)
+    values = [_unwrap(option) for option in options]
+    if not isinstance(column, exp.Column) or not values:
+        return None
+    if not all(isinstance(value, exp.Literal) and value.is_string for value in values):
+        return None
+    return column.name, [value.this for value in values]
+
+
+def _type_text(column_type, values: list[str] | None) -> str:
+    """
+    The column's type, followed by the only values it can hold, if known.
+
+    This is what the model reads. Without the values it has to guess how they
+    are spelled, and a wrong guess returns no rows rather than an error.
+    """
+    if not values and isinstance(column_type, Enum):
+        values = column_type.enums
+    if not values:
+        return str(column_type)
+
+    listed = ", ".join("'" + value.replace("'", "''") + "'" for value in values)
+    described = f"{column_type} IN ({listed})"
+    return described if len(described) <= _MAX_TYPE_LENGTH else str(column_type)
 
 
 class SQLAlchemyConnector(BaseConnector):
@@ -29,6 +88,10 @@ class SQLAlchemyConnector(BaseConnector):
     """
 
     driver: str = ""
+
+    #: sqlglot's name for this database, for reading its CHECK rules. None
+    #: where they aren't read.
+    check_parser: str | None = None
 
     def _build_url(self) -> URL:
         return URL.create(
@@ -138,11 +201,21 @@ class SQLAlchemyConnector(BaseConnector):
         finally:
             engine.dispose()
 
+    def _allowed_values(
+        self, inspector: Inspector, table_name: str, schema_name: str
+    ) -> dict[str, list[str]]:
+        if self.check_parser is None:
+            return {}
+        checks = inspector.get_check_constraints(table_name, schema=schema_name)
+        found = (allowed_values(check["sqltext"], self.check_parser) for check in checks)
+        return dict(rule for rule in found if rule is not None)
+
     def _inspect_table(self, inspector: Inspector, table_name: str, schema_name: str) -> TableMetadata:
+        values_by_column = self._allowed_values(inspector, table_name, schema_name)
         columns = [
             ColumnMetadata(
                 name=col["name"],
-                type=str(col["type"]),
+                type=_type_text(col["type"], values_by_column.get(col["name"])),
                 nullable=col["nullable"],
                 default=str(col["default"]) if col.get("default") is not None else None,
             )

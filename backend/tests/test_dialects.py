@@ -120,6 +120,13 @@ class TestCapabilityHonesty:
         for name in ("mssql", "oracle"):
             assert get_dialect(name).capabilities.transactional_preview is False
 
+    def test_only_verified_dialects_claim_to_enforce_read_only(self):
+        """Proved in tests/test_read_only.py and tests/test_dialect_mysql.py."""
+        for name in ("postgresql", "mysql"):
+            assert get_dialect(name).capabilities.enforces_read_only is True
+        for name in ("mssql", "oracle"):
+            assert get_dialect(name).capabilities.enforces_read_only is False
+
     def test_mysql_defers_the_final_preview_decision_to_the_table(self):
         """
         The capability flag is necessary but not sufficient on MySQL: whether
@@ -146,6 +153,7 @@ class TestCapabilityHonesty:
         assert caps.timeout_scope is TimeoutScope.NONE
         assert caps.transactional_preview is False
         assert caps.explain is False
+        assert caps.enforces_read_only is False
         assert caps.bounds_writes is False
 
 

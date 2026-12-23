@@ -21,6 +21,10 @@ class RoleNotFoundError(Exception):
     """Raised when a referenced role id/name does not exist."""
 
 
+class TableNotFoundError(Exception):
+    """Raised when granting access to a table the connection does not have."""
+
+
 class RoleAlreadyExistsError(Exception):
     """Raised when creating a role whose name is already taken."""
 

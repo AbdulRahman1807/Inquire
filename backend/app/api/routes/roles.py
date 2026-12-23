@@ -2,16 +2,19 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.deps import get_rbac_service, require_permission
+from app.api.deps import get_rbac_service, get_table_access_service, require_permission
 from app.models.user import User
-from app.schemas.role import RoleCreate, RoleRead, RoleUpdate
+from app.schemas.role import RoleCreate, RoleRead, RoleUpdate, TableAccess
 from app.services.exceptions import (
+    DatabaseConnectionNotFoundError,
     PermissionNotFoundError,
     RoleAlreadyExistsError,
     RoleNotFoundError,
     SystemRoleImmutableError,
+    TableNotFoundError,
 )
 from app.services.rbac_service import RBACService
+from app.services.table_access_service import TableAccessService
 
 router = APIRouter(prefix="/roles", tags=["roles"])
 
@@ -85,3 +88,36 @@ def delete_role(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except SystemRoleImmutableError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.get("/{role_id}/table-access/{connection_id}", response_model=TableAccess)
+def get_table_access(
+    role_id: UUID,
+    connection_id: UUID,
+    service: TableAccessService = Depends(get_table_access_service),
+    _: User = Depends(require_permission("roles:read")),
+):
+    try:
+        return service.get_access(role_id, connection_id)
+    except (RoleNotFoundError, DatabaseConnectionNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.put(
+    "/{role_id}/table-access/{connection_id}",
+    response_model=TableAccess,
+    description="Replaces the full list of tables this role may use on this connection.",
+)
+def set_table_access(
+    role_id: UUID,
+    connection_id: UUID,
+    data: TableAccess,
+    service: TableAccessService = Depends(get_table_access_service),
+    _: User = Depends(require_permission("roles:write")),
+):
+    try:
+        return service.set_access(role_id, connection_id, data)
+    except (RoleNotFoundError, DatabaseConnectionNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except TableNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

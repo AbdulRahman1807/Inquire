@@ -46,7 +46,7 @@ export function AuditLogsPage() {
               <td className="px-5 py-4 font-mono text-xs text-slate-500 dark:text-zinc-500">
                 {log.resourceId ? `${log.resourceId.slice(0, 8)}…` : '—'}
               </td>
-              <td className="px-5 py-4 font-mono text-xs text-slate-500 max-w-md truncate dark:text-zinc-500">
+              <td className="px-5 py-4 font-mono text-xs text-slate-500 min-w-80 whitespace-normal [overflow-wrap:anywhere] dark:text-zinc-500">
                 {Object.keys(log.metadata).length > 0 ? JSON.stringify(log.metadata) : '—'}
               </td>
             </tr>

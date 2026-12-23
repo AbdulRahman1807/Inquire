@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { extractErrorMessage } from '../../lib/apiErrors'
 import { apiClient } from '../../services/api/client'
-import type { BackendConnectionOption, Conversation, Message, QueryStatus } from '../../types'
-import { deriveDisplayTitle, toAssistantMessage, toConversation, toMessage } from './adapters'
+import type { BackendConnectionOption, Conversation, Message } from '../../types'
+import {
+  deriveDisplayTitle,
+  toAssistantMessage,
+  toConversation,
+  toFailedConfirmation,
+  toMessage,
+} from './adapters'
 import { WorkspaceContext, type WorkspaceContextValue } from './workspaceContext'
 
 type WorkspaceProviderProps = {
@@ -264,11 +270,11 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   );
 
   const handleExecuteQuery = useCallback(
-    (messageId: string) => {
-      if (!activeConversationId) return;
+    async (messageId: string) => {
+      if (!activeConversationId) return false;
       const conversationId = activeConversationId;
 
-      apiClient
+      return apiClient
         .confirmChatMessage(messageId)
         .then((chatResponse) => {
           const confirmed = toAssistantMessage(chatResponse);
@@ -278,20 +284,16 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
               m.id === messageId ? confirmed : m,
             ),
           }));
+          return chatResponse.status === 'executed';
         })
         .catch((error) => {
           setMessagesMap((prev) => ({
             ...prev,
             [conversationId]: (prev[conversationId] ?? []).map((m) =>
-              m.id === messageId
-                ? {
-                    ...m,
-                    status: 'failed' as QueryStatus,
-                    errorMessage: extractErrorMessage(error, 'Could not execute this query.'),
-                  }
-                : m,
+              m.id === messageId ? toFailedConfirmation(m, error) : m,
             ),
           }));
+          return false;
         });
     },
     [activeConversationId],

@@ -6,6 +6,7 @@ from app.models.llm_provider import LLMProvider
 from app.models.message import Message
 from app.models.permission import Permission
 from app.models.role import Role
+from app.models.role_table_access import RoleTableAccess
 from app.models.schema_snapshot import (
     DatabaseColumn,
     DatabaseForeignKey,
@@ -34,6 +35,7 @@ __all__ = [
     "Permission",
     "QueryExecution",
     "Role",
+    "RoleTableAccess",
     "SchemaSnapshot",
     "User",
 ]

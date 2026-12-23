@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.runtime.dialects.base import (
+    READ_ONLY_MESSAGE,
     DialectCapabilities,
     ExecutionDialect,
     TimeoutScope,
@@ -12,6 +13,7 @@ from app.runtime.exceptions import (
     ExecutionError,
     ExecutionTimeoutError,
     LockContentionError,
+    ReadOnlyViolationError,
 )
 
 #: ER_QUERY_TIMEOUT (max_execution_time exceeded) and ER_QUERY_INTERRUPTED
@@ -21,6 +23,9 @@ _TIMEOUT_ERRNOS = frozenset({3024, 1317})
 #: ER_LOCK_WAIT_TIMEOUT and ER_LOCK_DEADLOCK. Routine on a database with
 #: concurrent writers, and not an outage -- see LockContentionError.
 _LOCK_ERRNOS = frozenset({1205, 1213})
+
+#: ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION.
+_READ_ONLY_ERRNO = 1792
 
 #: Storage engines whose rollback actually undoes a write, so a preview can
 #: measure a statement without applying it. An allow-list on purpose: the
@@ -61,6 +66,8 @@ class MySQLDialect(ExecutionDialect):
         # says the database is capable of it at all.
         transactional_preview=True,
         explain=True,
+        # Verified by tests/test_dialect_mysql.py, MyISAM included.
+        enforces_read_only=True,
     )
 
     def apply_timeout(self, conn, timeout_seconds: int) -> None:
@@ -69,6 +76,11 @@ class MySQLDialect(ExecutionDialect):
             self._set(conn, f"SET SESSION max_statement_time = {seconds}")
         else:
             self._set(conn, f"SET SESSION max_execution_time = {seconds * 1000}")
+
+    def begin_read_only(self, conn) -> None:
+        # Not SET TRANSACTION READ ONLY, which only affects the *next*
+        # transaction and is an error once one is open.
+        self._set(conn, "START TRANSACTION READ ONLY")
 
     def preview_blocker(self, conn, *, table: str | None) -> str | None:
         """
@@ -127,6 +139,9 @@ class MySQLDialect(ExecutionDialect):
             return None
 
         errno = self._vendor_code(exc)
+
+        if errno == _READ_ONLY_ERRNO:
+            return ReadOnlyViolationError(READ_ONLY_MESSAGE, original=exc)
 
         if errno in _LOCK_ERRNOS:
             return LockContentionError(

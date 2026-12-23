@@ -36,5 +36,28 @@ class AuditService:
         )
         return self.repository.create(log)
 
+    def record_permission_denied(
+        self,
+        *,
+        actor_id: UUID,
+        connection_id: UUID,
+        sql: str,
+        statement_type: str,
+        required_permission: str,
+        message_id: UUID | None = None,
+    ) -> AuditLog:
+        """A statement that was refused because the caller may not run it."""
+        return self.record_event(
+            event_type="PERMISSION_DENIED",
+            actor_id=actor_id,
+            resource_id=connection_id,
+            metadata={
+                "message_id": str(message_id) if message_id else None,
+                "statement_type": statement_type,
+                "required_permission": required_permission,
+                "sql": sql,
+            },
+        )
+
     def list_events(self, *, limit: int = 50, offset: int = 0) -> tuple[list[AuditLog], int]:
         return self.repository.list_all(limit=limit, offset=offset)

@@ -3,6 +3,7 @@
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.runtime.dialects.base import (
+    READ_ONLY_MESSAGE,
     DialectCapabilities,
     ExecutionDialect,
     TimeoutScope,
@@ -11,6 +12,7 @@ from app.runtime.exceptions import (
     ExecutionError,
     ExecutionTimeoutError,
     LockContentionError,
+    ReadOnlyViolationError,
 )
 
 #: Error codes PostgreSQL reports when it cancels a statement itself:
@@ -20,6 +22,9 @@ _TIMEOUT_CODES = frozenset({"57014", "57P01"})
 #: deadlock_detected, lock_not_available, serialization_failure. All mean
 #: another transaction won; none mean the database is unwell.
 _LOCK_CODES = frozenset({"40P01", "55P03", "40001"})
+
+#: read_only_sql_transaction.
+_READ_ONLY_CODE = "25006"
 
 
 class PostgresDialect(ExecutionDialect):
@@ -41,6 +46,8 @@ class PostgresDialect(ExecutionDialect):
         # it has not been proven.
         transactional_preview=True,
         explain=True,
+        # Verified by tests/test_read_only.py.
+        enforces_read_only=True,
     )
 
     def apply_timeout(self, conn, timeout_seconds: int) -> None:
@@ -53,6 +60,23 @@ class PostgresDialect(ExecutionDialect):
         # ExecutionDialect.apply_timeout.
         self._set(conn, f"SET LOCAL statement_timeout = {int(timeout_seconds) * 1000}")
 
+    def begin_read_only(self, conn) -> None:
+        # Cannot be undone from inside the statement that follows: PostgreSQL
+        # only allows switching back to read-write before the first query.
+        self._set(conn, "SET TRANSACTION READ ONLY")
+
+    def require_single_statement(self, conn) -> None:
+        # psycopg sends a statement without parameters over the "simple"
+        # protocol, which runs every statement in the text. Preparing it uses
+        # the extended protocol, where the server refuses more than one.
+        # prepared_max=0 discards it again after a successful run. One that
+        # fails while running stays until the connection closes, which only
+        # matters behind a transaction-mode pooler that does not track
+        # prepared statements.
+        driver_connection = conn.connection.driver_connection
+        driver_connection.prepare_threshold = 0
+        driver_connection.prepared_max = 0
+
     def paginate(self, inner_sql: str, *, limit: int, offset: int) -> str:
         return self._limit_offset(inner_sql, limit=limit, offset=offset)
 
@@ -61,6 +85,11 @@ class PostgresDialect(ExecutionDialect):
         return f"{prefix} {sql}"
 
     def map_error(self, exc: SQLAlchemyError, message: str) -> ExecutionError | None:
+        # Before the OperationalError check: psycopg raises this one as an
+        # InternalError.
+        if self._vendor_code(exc) == _READ_ONLY_CODE:
+            return ReadOnlyViolationError(READ_ONLY_MESSAGE, original=exc)
+
         if not isinstance(exc, OperationalError):
             return None
 

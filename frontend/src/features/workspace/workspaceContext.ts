@@ -17,7 +17,8 @@ export type WorkspaceContextValue = {
   handleSetDraftConnection: (conversationId: string, connectionId: string) => void
   handleDeleteConversation: (id: string) => void
   handleSendMessage: (userText: string) => void
-  handleExecuteQuery: (messageId: string) => void
+  /** Resolves to whether the statement actually ran. */
+  handleExecuteQuery: (messageId: string) => Promise<boolean>
 }
 
 export const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)

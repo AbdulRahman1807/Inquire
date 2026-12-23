@@ -35,3 +35,5 @@ cryptography==49.0.0
 
 httpx2==2.9.1
 sqlparse==0.5.3
+# Works out which tables a statement touches (app/runtime/table_access.py).
+sqlglot==30.41.0

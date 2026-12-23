@@ -11,6 +11,7 @@ class MySQLConnector(SQLAlchemyConnector):
     """
 
     driver = "mysql+pymysql"
+    check_parser = "mysql"
 
     def _connect_query_args(self) -> dict[str, str]:
         # MySQL's SSL query arg name/casing differs from libpq's `sslmode`.
