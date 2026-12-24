@@ -35,6 +35,20 @@ class SQLValidationError(SQLRuntimeError):
 # ---------------------------------------------------------------------------
 
 
+# How each permission reads to the person who was refused. They see this
+# message in the chat, so it names the action rather than the code.
+_PERMISSION_ACTIONS: dict[str, str] = {
+    "execution:select": "read data",
+    "execution:insert": "add data",
+    "execution:update": "change data",
+    "execution:delete": "delete data",
+    "execution:ddl": "change the database structure",
+    "execution:explain": "view query plans",
+    "execution:history": "view query history",
+    "execution:read": "view query records",
+}
+
+
 class InsufficientRuntimePermissionsError(SQLRuntimeError):
     """
     Raised when the caller's granted permission set does not include the
@@ -47,9 +61,23 @@ class InsufficientRuntimePermissionsError(SQLRuntimeError):
     def __init__(self, required: str, granted: set[str]) -> None:
         self.required = required
         self.granted = granted
+        action = _PERMISSION_ACTIONS.get(required, "run this statement")
         super().__init__(
-            f"Permission '{required}' is required but not in granted set: {sorted(granted)}"
+            f"You don't have permission to {action}. Ask an administrator if you need access."
         )
+
+
+class TableAccessDeniedError(InsufficientRuntimePermissionsError):
+    """
+    Raised when a statement touches a table none of the caller's roles was
+    given, or when the tables it touches could not be established.
+
+    A permission error, so every route already answers it with a 403.
+    """
+
+    def __init__(self, message: str, *, required: str) -> None:
+        super().__init__(required=required, granted=set())
+        self.args = (message,)
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +189,24 @@ class LockContentionError(ExecutionError):
     problem, so regenerating it would spend an LLM call to produce the same
     statement -- see OrchestrationService._is_repairable, which fires only
     on SyntaxExecutionError.
+    """
+
+
+class ReadOnlyViolationError(ExecutionError):
+    """
+    A statement run as a read tried to write or lock, and the database refused.
+
+    Not repairable by self-correction, for the same reason as
+    LockContentionError: the SQL parsed, it was simply not allowed.
+    """
+
+
+class DatabasePermissionError(ExecutionError):
+    """
+    The connection's own database login is not allowed to do this.
+
+    Separate from InsufficientRuntimePermissionsError, which is Inquire
+    refusing the user. Not repairable: different SQL would not help.
     """
 
 

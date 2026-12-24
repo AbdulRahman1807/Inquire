@@ -5,6 +5,7 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { CopyIcon, CheckIcon, ShieldAlertIcon, ShieldCheckIcon, CodeIcon, PlayIcon } from '../common/Icons';
 import { useToast } from '../common/ToastContext';
+import { requiresConfirmation } from '../../features/workspace/adapters';
 
 export interface SQLReviewProps {
   data: SQLReviewData;
@@ -23,7 +24,7 @@ export const SQLReview: React.FC<SQLReviewProps> = ({ data, status, onExecute })
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const isDangerous = data.riskLevel === 'HIGH' || data.riskLevel === 'CRITICAL' || data.queryType === 'UPDATE' || data.queryType === 'DELETE' || data.queryType === 'DDL';
+  const isDangerous = requiresConfirmation(data.queryType);
 
   return (
     <div className="mt-4 bg-white rounded-xl p-5 border border-slate-200 shadow-md dark:bg-zinc-900 dark:border-zinc-800">

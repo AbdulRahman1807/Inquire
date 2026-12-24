@@ -1,4 +1,4 @@
-import type { BackendRole } from '../../types/moduleA'
+import type { BackendRole, TableAccess } from '../../types/moduleA'
 import { httpClient } from './httpClient'
 
 export type RoleFormInput = {
@@ -32,4 +32,13 @@ async function deleteRole(id: string): Promise<void> {
   await httpClient.delete(`/roles/${id}`)
 }
 
-export const rolesApi = { getRoles, createRole, updateRole, deleteRole }
+async function getTableAccess(roleId: string, connectionId: string): Promise<TableAccess> {
+  const response = await httpClient.get<TableAccess>(`/roles/${roleId}/table-access/${connectionId}`)
+  return response.data
+}
+
+async function setTableAccess(roleId: string, connectionId: string, data: TableAccess): Promise<void> {
+  await httpClient.put(`/roles/${roleId}/table-access/${connectionId}`, data)
+}
+
+export const rolesApi = { getRoles, createRole, updateRole, deleteRole, getTableAccess, setTableAccess }

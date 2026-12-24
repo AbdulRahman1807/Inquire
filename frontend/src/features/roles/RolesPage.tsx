@@ -13,6 +13,7 @@ import { apiClient } from '../../services/api/client'
 import { usePermissionsData, useRolesData, useUsersData } from '../../services/api/hooks'
 import { extractErrorMessage } from '../../lib/apiErrors'
 import type { BackendRole } from '../../types/moduleA'
+import { TableAccessEditor, type TableAccessByConnection } from './TableAccessEditor'
 import { toRoleDefinition } from './adapters'
 
 type RoleFormState = {
@@ -34,12 +35,14 @@ export function RolesPage() {
   const [isFormOpen, setIsFormOpen] = useState(false)
   const [editing, setEditing] = useState<BackendRole | null>(null)
   const [form, setForm] = useState<RoleFormState>(EMPTY_FORM)
+  const [tableAccess, setTableAccess] = useState<TableAccessByConnection>({})
   const [isSaving, setIsSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<BackendRole | null>(null)
 
   const openCreate = () => {
     setEditing(null)
     setForm(EMPTY_FORM)
+    setTableAccess({})
     setIsFormOpen(true)
   }
 
@@ -50,6 +53,7 @@ export function RolesPage() {
       description: role.description,
       permissionCodes: role.permissions.map((p) => p.code),
     })
+    setTableAccess({})
     setIsFormOpen(true)
   }
 
@@ -65,20 +69,27 @@ export function RolesPage() {
   const handleSubmit = async () => {
     setIsSaving(true)
     try {
+      let role = editing
       if (editing) {
         await apiClient.updateRole(editing.id, {
           description: form.description,
           permission_codes: form.permissionCodes,
         })
-        addToast('Role updated', form.name, 'success')
       } else {
-        await apiClient.createRole({
+        role = await apiClient.createRole({
           name: form.name,
           description: form.description,
           permission_codes: form.permissionCodes,
         })
-        addToast('Role created', form.name, 'success')
+        // From here on this is an edit, so a retry after a failure below
+        // doesn't try to create the role again.
+        setEditing(role)
+        refetch()
       }
+      for (const [connectionId, access] of Object.entries(tableAccess)) {
+        await apiClient.setTableAccess(role!.id, connectionId, access)
+      }
+      addToast(editing ? 'Role updated' : 'Role created', form.name, 'success')
       setIsFormOpen(false)
       refetch()
     } catch (err) {
@@ -214,6 +225,13 @@ export function RolesPage() {
               ))}
             </div>
           </div>
+          {isFormOpen && (
+            <TableAccessEditor
+              onChange={(connectionId, access) => setTableAccess((t) => ({ ...t, [connectionId]: access }))}
+              roleId={editing?.id ?? null}
+              value={tableAccess}
+            />
+          )}
         </div>
       </Modal>
 

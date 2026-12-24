@@ -17,6 +17,7 @@ from app.repositories.message_repository import MessageRepository
 from app.repositories.permission_repository import PermissionRepository
 from app.repositories.query_execution_repository import QueryExecutionRepository
 from app.repositories.role_repository import RoleRepository
+from app.repositories.role_table_access_repository import RoleTableAccessRepository
 from app.repositories.schema_snapshot_repository import SchemaSnapshotRepository
 from app.repositories.user_repository import UserRepository
 from app.services.audit_service import AuditService
@@ -31,6 +32,7 @@ from app.services.orchestration_service import OrchestrationService
 from app.services.prompt_service import PromptService
 from app.services.rbac_service import RBACService
 from app.services.sql_generation_service import SQLGenerationService
+from app.services.table_access_service import TableAccessService
 from app.services.user_service import UserService
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
@@ -118,11 +120,23 @@ def get_llm_service(
     return LLMService(repository)
 
 
+def get_table_access_service(
+    db: Session = Depends(get_db),
+    role_repository: RoleRepository = Depends(get_role_repository),
+    connection_repository: DatabaseConnectionRepository = Depends(get_database_connection_repository),
+    snapshot_repository: SchemaSnapshotRepository = Depends(get_schema_snapshot_repository),
+) -> TableAccessService:
+    return TableAccessService(
+        RoleTableAccessRepository(db), role_repository, connection_repository, snapshot_repository
+    )
+
+
 def get_context_service(
     snapshot_repository: SchemaSnapshotRepository = Depends(get_schema_snapshot_repository),
     message_repository: MessageRepository = Depends(get_message_repository),
+    table_access_service: TableAccessService = Depends(get_table_access_service),
 ) -> ContextService:
-    return ContextService(snapshot_repository, message_repository)
+    return ContextService(snapshot_repository, message_repository, table_access_service)
 
 
 def get_prompt_service() -> PromptService:
@@ -168,11 +182,13 @@ def get_execution_service(
     confirmation_repository: ExecutionConfirmationRepository = Depends(
         get_execution_confirmation_repository
     ),
+    table_access_service: TableAccessService = Depends(get_table_access_service),
 ) -> ExecutionService:
     return ExecutionService(
         connection_repository=connection_repository,
         execution_repository=execution_repository,
         audit_service=audit_service,
+        table_access_service=table_access_service,
         confirmation_repository=confirmation_repository,
     )
 

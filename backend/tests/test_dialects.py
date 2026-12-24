@@ -120,6 +120,13 @@ class TestCapabilityHonesty:
         for name in ("mssql", "oracle"):
             assert get_dialect(name).capabilities.transactional_preview is False
 
+    def test_only_verified_dialects_claim_to_enforce_read_only(self):
+        """Proved in tests/test_read_only.py and tests/test_dialect_mysql.py."""
+        for name in ("postgresql", "mysql"):
+            assert get_dialect(name).capabilities.enforces_read_only is True
+        for name in ("mssql", "oracle"):
+            assert get_dialect(name).capabilities.enforces_read_only is False
+
     def test_mysql_defers_the_final_preview_decision_to_the_table(self):
         """
         The capability flag is necessary but not sufficient on MySQL: whether
@@ -127,11 +134,11 @@ class TestCapabilityHonesty:
         no dialect-level flag can express. preview_blocker has the last word,
         and must refuse when it cannot identify the table.
         """
-        assert get_dialect("mysql").preview_blocker(None, table=None) is not None
+        assert get_dialect("mysql").preview_blocker(None, sql="DELETE FROM") is not None
 
     def test_dialects_with_uniform_rollback_do_not_block(self):
         """Postgres rolls back the same way regardless of table."""
-        assert get_dialect("postgresql").preview_blocker(None, table="anything") is None
+        assert get_dialect("postgresql").preview_blocker(None, sql="DELETE FROM anything") is None
 
     def test_a_new_dialect_starts_out_claiming_nothing(self):
         """
@@ -146,6 +153,7 @@ class TestCapabilityHonesty:
         assert caps.timeout_scope is TimeoutScope.NONE
         assert caps.transactional_preview is False
         assert caps.explain is False
+        assert caps.enforces_read_only is False
         assert caps.bounds_writes is False
 
 

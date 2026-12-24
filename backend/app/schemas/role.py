@@ -24,3 +24,16 @@ class RoleRead(BaseModel):
     description: str
     is_system: bool
     permissions: list[PermissionRead]
+
+
+class TableName(BaseModel):
+    schema_name: str
+    table_name: str
+
+
+class TableAccess(BaseModel):
+    """The tables a role may use on one connection. ``tables`` is empty when
+    ``all_tables`` is set."""
+
+    all_tables: bool = False
+    tables: list[TableName] = Field(default_factory=list)

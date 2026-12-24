@@ -4,7 +4,17 @@ from app.ai.context.conversation_context import ConversationContext
 from app.ai.context.schema_context import SchemaContext
 
 
+_LIMITED_NOTE = (
+    "Some tables are left out because the person asking may not use them. If they ask for "
+    "something this database might hold but the tables here don't, say they may not have "
+    'access to it and can ask an administrator, and return an empty string for "sql".'
+)
+
+
 def serialize_schema_context(context: SchemaContext) -> str:
+    if not context.tables and context.limited:
+        return f"Database dialect: {context.dialect}\n\n(No tables.)\n\n{_LIMITED_NOTE}"
+
     if not context.tables:
         return f"Database dialect: {context.dialect}\n\n(No tables discovered yet.)"
 
@@ -16,6 +26,9 @@ def serialize_schema_context(context: SchemaContext) -> str:
             lines.append(f"  primary key: {', '.join(table.primary_key)}")
         for fk in table.foreign_keys:
             lines.append(f"  foreign key: {fk}")
+
+    if context.limited:
+        lines += ["", _LIMITED_NOTE]
 
     return "\n".join(lines)
 

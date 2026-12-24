@@ -33,7 +33,7 @@ def test_generate_sql_returns_parsed_result_and_metadata():
 
 
 def test_generate_sql_propagates_parse_error_on_garbage_response():
-    provider = _FakeProvider("not json at all")
+    provider = _FakeProvider('{"sql": "SELECT')
     prompt = BuiltPrompt(system="sys", user="usr")
 
     with pytest.raises(ResponseParseError):

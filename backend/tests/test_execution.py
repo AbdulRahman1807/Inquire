@@ -51,6 +51,7 @@ from app.runtime.permissions import (
 from app.runtime.validator import SQLValidator
 from app.schemas.execution import ExecuteRequest, ExplainRequest
 from app.schemas.sql_generation import SQLGenerationResult
+from tests.grants import grant_tables
 
 # ===========================================================================
 # CLASSIFIER TESTS
@@ -99,7 +100,8 @@ class TestPostgresErrorCodesAgainstRealPostgres:
 
     def test_real_lock_contention_is_not_reported_as_an_outage(self, pg_probe_engine):
         """
-        `FOR UPDATE NOWAIT` against a row another transaction holds gives
+        `FOR UPDATE NOWAIT` (inside an UPDATE, since a read may not lock
+        rows) against a row another transaction holds gives
         55P03 (lock_not_available), which used to surface as "the target
         database may be unavailable".
         """
@@ -114,8 +116,9 @@ class TestPostgresErrorCodesAgainstRealPostgres:
             with pytest.raises(LockContentionError) as excinfo:
                 SQLExecutor().execute(
                     pg_probe_engine,
-                    "SELECT * FROM executor_probe FOR UPDATE NOWAIT",
-                    statement_type=StatementType.SELECT,
+                    "UPDATE executor_probe SET note = note WHERE id IN "
+                    "(SELECT id FROM executor_probe FOR UPDATE NOWAIT)",
+                    statement_type=StatementType.UPDATE,
                     timeout_seconds=10,
                     max_rows=10,
                 )
@@ -1047,6 +1050,7 @@ class TestExecutionServiceUnit:
             connection_repository=mock_conn_repo,
             execution_repository=mock_exec_repo,
             audit_service=MagicMock(),
+            table_access_service=MagicMock(),
             executor=mock_executor,
         )
         service._validator = mock_validator
@@ -1163,6 +1167,7 @@ class TestExecutionServiceUnit:
             connection_repository=mock_conn_repo,
             execution_repository=MagicMock(),
             audit_service=MagicMock(),
+            table_access_service=MagicMock(),
         )
 
         request = ExecuteRequest(
@@ -1230,13 +1235,15 @@ def exec_auth(auth_header, execution_user):
 
 
 @pytest.fixture()
-def exec_connection_id(client, superuser, auth_header, target_db_params):
+def exec_connection_id(client, superuser, execution_user, auth_header, target_db_params):
     """A real, registered connection to the scratch 'customer' database."""
-    return client.post(
+    conn_id = client.post(
         "/connections",
         json=_real_connection_payload(target_db_params),
         headers=auth_header(superuser),
     ).json()["id"]
+    grant_tables(execution_user, conn_id)
+    return conn_id
 
 
 class TestExecutionAPIUnauthorized:
@@ -1655,6 +1662,28 @@ class TestWritePreviewSummary:
         assert "not remove any rows" in summary
         assert "nothing matches" in summary
 
+    def test_the_schema_is_left_out_of_the_sentence(self):
+        assert (
+            self._summary(rows_affected=1, target_table="public.machines")
+            == "This will remove 1 row from machines."
+        )
+
+    @pytest.mark.parametrize(
+        ("sql", "expected"),
+        [
+            ("UPDATE machines SET a = 1", "machines"),
+            ("UPDATE public.machines SET a = 1", "public.machines"),
+            ("DELETE FROM public . machines AS m WHERE m.a = 1", "public.machines"),
+            ('UPDATE "public"."My Table" SET a = 1', "public.My Table"),
+            ("INSERT INTO `plant`.`parts` (a) VALUES (1)", "plant.parts"),
+            ("DELETE FROM (SELECT 1) x", None),
+        ],
+    )
+    def test_the_target_table_is_read_with_its_schema(self, sql, expected):
+        from app.runtime.classifier import target_table
+
+        assert target_table(sql) == expected
+
     def test_unknown_table_omits_the_location(self):
         assert self._summary(rows_affected=5) == "This will remove 5 rows."
 
@@ -1892,6 +1921,7 @@ class TestRawExecuteConfirmationGate:
                 )
             ]
         )
+        grant_tables(other, exec_connection_id)
         sql = "DELETE FROM customers WHERE email = 'nobody@example.com'"
 
         token = client.post(
@@ -2039,6 +2069,7 @@ class TestConfirmationStoreFailsClosed:
             connection_repository=connection_repo,
             execution_repository=MagicMock(),
             audit_service=MagicMock(),
+            table_access_service=MagicMock(),
             confirmation_repository=None,
         )
         request = ExecuteRequest(
@@ -2073,6 +2104,7 @@ class TestConfirmationStoreFailsClosed:
             connection_repository=connection_repo,
             execution_repository=execution_repo,
             audit_service=MagicMock(),
+            table_access_service=MagicMock(),
             confirmation_repository=None,
             executor=executor,
         )
@@ -2102,6 +2134,7 @@ class TestExecutionAPIScopedPermissions:
             name=f"select-only-{uuid.uuid4().hex[:6]}", permission_codes=["execution:select"]
         )
         select_only_user = make_user(roles=[select_only_role])
+        grant_tables(select_only_user, conn_id)
 
         resp = client.post(
             f"/connections/{conn_id}/execute",
@@ -2115,7 +2148,7 @@ class TestExecutionAPIScopedPermissions:
         assert resp.json()["success"] is True
 
     def test_select_only_role_cannot_insert_via_raw_endpoint(
-        self, client, superuser, make_user, make_role, auth_header, target_db_params
+        self, client, superuser, make_user, make_role, auth_header, target_db_params, db_session
     ):
         conn_id = client.post(
             "/connections",
@@ -2127,6 +2160,7 @@ class TestExecutionAPIScopedPermissions:
             name=f"select-only-{uuid.uuid4().hex[:6]}", permission_codes=["execution:select"]
         )
         select_only_user = make_user(roles=[select_only_role])
+        grant_tables(select_only_user, conn_id)
 
         resp = client.post(
             f"/connections/{conn_id}/execute",
@@ -2139,4 +2173,15 @@ class TestExecutionAPIScopedPermissions:
             headers=auth_header(select_only_user),
         )
         assert resp.status_code == 403
-        assert "execution:insert" in resp.json()["detail"]
+        assert "permission to add data" in resp.json()["detail"]
+
+        from app.models.audit_log import AuditLog
+
+        denied = (
+            db_session.query(AuditLog)
+            .filter(AuditLog.event_type == "PERMISSION_DENIED")
+            .filter(AuditLog.actor_id == select_only_user.id)
+            .one()
+        )
+        assert denied.event_metadata["required_permission"] == "execution:insert"
+        assert denied.event_metadata["sql"].startswith("INSERT INTO customers")

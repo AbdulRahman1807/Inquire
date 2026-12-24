@@ -12,6 +12,10 @@ Pipeline (run_query):
     schema, generate SQL, persist conversation + message)
         -> validate the generated SQL (SQLValidator)
         -> determine query type
+        -> check the caller may run that type (RuntimePermissionChecker)
+           and may use every table it touches (TableAccessService)
+        -> judge whether the SQL answers the question (SQLJudge -- a
+           placeholder for now, always "run")
         -> SELECT: execute immediately (ExecutionService)
         -> INSERT/UPDATE/DELETE: defer, return status="confirmation_required"
     Every step is recorded via AuditService.
@@ -41,13 +45,20 @@ translates into the same MessageAlreadyExecutedError this check raises.
 
 from uuid import UUID
 
+from app.ai.judge import SQLJudge, Verdict
 from app.core.config import settings
 from app.models.user import User
 from app.repositories.message_repository import MessageRepository
 from app.repositories.query_execution_repository import QueryExecutionRepository
 from app.runtime.classifier import StatementType
 from app.runtime.confirmation import requires_confirmation
-from app.runtime.exceptions import ExecutionError, SQLValidationError, SyntaxExecutionError
+from app.runtime.exceptions import (
+    ExecutionError,
+    InsufficientRuntimePermissionsError,
+    SQLValidationError,
+    SyntaxExecutionError,
+)
+from app.runtime.permissions import RuntimePermissionChecker
 from app.runtime.validator import SQLValidator
 from app.schemas.execution import ExecuteRequest
 from app.schemas.sql_generation import SQLGenerationResult
@@ -76,6 +87,8 @@ class OrchestrationService:
         rbac_service: RBACService,
         audit_service: AuditService,
         validator: SQLValidator | None = None,
+        permission_checker: RuntimePermissionChecker | None = None,
+        judge: SQLJudge | None = None,
     ) -> None:
         self.sql_generation_service = sql_generation_service
         self.conversation_service = conversation_service
@@ -85,6 +98,8 @@ class OrchestrationService:
         self.rbac_service = rbac_service
         self.audit_service = audit_service
         self.validator = validator or SQLValidator()
+        self.permission_checker = permission_checker or RuntimePermissionChecker()
+        self.judge = judge or SQLJudge()
 
     def run_query(
         self,
@@ -98,21 +113,46 @@ class OrchestrationService:
             event_type="CHAT_CREATED",
             actor_id=current_user.id,
             resource_id=connection_id,
-            metadata={"conversation_id": str(conversation_id) if conversation_id else None},
+            metadata={
+                "conversation_id": str(conversation_id) if conversation_id else None,
+                # Kept here because the chat itself can be deleted by its owner.
+                "question": message,
+            },
         )
 
-        chat_result = self.sql_generation_service.chat(
-            connection_id=connection_id,
-            message=message,
-            conversation_id=conversation_id,
-            current_user=current_user,
-        )
+        try:
+            chat_result = self.sql_generation_service.chat(
+                connection_id=connection_id,
+                message=message,
+                conversation_id=conversation_id,
+                current_user=current_user,
+            )
+        except SQLGenerationFailedError as exc:
+            # The caller is only told to try again, so the reason is kept here.
+            self.audit_service.record_event(
+                event_type="SQL_GENERATION_FAILED",
+                actor_id=current_user.id,
+                resource_id=connection_id,
+                metadata={
+                    "conversation_id": str(conversation_id) if conversation_id else None,
+                    "question": message,
+                    "reason": str(exc),
+                },
+            )
+            raise
 
         self.audit_service.record_event(
             event_type="SQL_GENERATED",
             actor_id=current_user.id,
             resource_id=chat_result.message_id,
-            metadata={"conversation_id": str(chat_result.conversation_id), "sql": chat_result.sql},
+            # The question again, beside the message id: CHAT_CREATED is written
+            # before the message exists, so this row is what links the question
+            # to the SQL and to the execution that followed.
+            metadata={
+                "conversation_id": str(chat_result.conversation_id),
+                "question": message,
+                "sql": chat_result.sql,
+            },
         )
 
         if not chat_result.sql.strip():
@@ -123,7 +163,10 @@ class OrchestrationService:
 
         try:
             self._validate_and_execute_or_defer(
-                chat_result, current_user=current_user, connection_id=connection_id
+                chat_result,
+                question=message,
+                current_user=current_user,
+                connection_id=connection_id,
             )
         except ExecutionError as exc:
             # Raises if the failure isn't repairable or the repair doesn't
@@ -173,6 +216,7 @@ class OrchestrationService:
 
         self._validate_and_execute_or_defer(
             chat_result,
+            question=None,
             current_user=current_user,
             connection_id=conversation.connection_id,
             via_confirm=True,
@@ -183,6 +227,7 @@ class OrchestrationService:
         self,
         chat_result: ChatResult,
         *,
+        question: str | None,
         current_user: User,
         connection_id: UUID,
         via_confirm: bool = False,
@@ -215,6 +260,39 @@ class OrchestrationService:
 
         chat_result.statement_type = statement_type.value
 
+        # Before the preview, not just before execution: a preview really runs
+        # the statement and rolls it back, so it needs the same permission.
+        # ExecutionService checks again when the statement executes.
+        granted_permissions = self.rbac_service.get_all_permission_codes(current_user)
+        try:
+            self.permission_checker.check(statement_type, granted_permissions)
+        except InsufficientRuntimePermissionsError as exc:
+            self.audit_service.record_permission_denied(
+                actor_id=current_user.id,
+                connection_id=connection_id,
+                sql=chat_result.sql,
+                statement_type=statement_type.value,
+                required_permission=exc.required,
+                message_id=chat_result.message_id,
+            )
+            raise
+
+        self.execution_service.check_table_access(
+            connection_id,
+            sql=chat_result.sql,
+            statement_type=statement_type,
+            current_user=current_user,
+            message_id=chat_result.message_id,
+        )
+
+        # Not on confirm: that statement was judged before it was shown, and a
+        # person has since approved it.
+        if not via_confirm:
+            verdict = self.judge.judge(question=question, sql=chat_result.sql)
+            if verdict is not Verdict.RUN:
+                # Asking the user to clarify, and refusing, come with the model.
+                raise NotImplementedError(f"No handling yet for verdict '{verdict.value}'")
+
         if not via_confirm and requires_confirmation(statement_type):
             # Take the preview before telling the client to confirm. This is
             # the whole reason the confirmation step is meaningful to a
@@ -242,7 +320,6 @@ class OrchestrationService:
             chat_result.status = "confirmation_required"
             return
 
-        granted_permissions = self.rbac_service.get_all_permission_codes(current_user)
         execute_request = ExecuteRequest(
             sql_generation_result=SQLGenerationResult(
                 sql=chat_result.sql, explanation=chat_result.explanation
@@ -362,6 +439,7 @@ class OrchestrationService:
                 # record. It has no more standing than the first attempt.
                 self._validate_and_execute_or_defer(
                     chat_result,
+                    question=question,
                     current_user=current_user,
                     connection_id=connection_id,
                     expect=StatementType.SELECT,

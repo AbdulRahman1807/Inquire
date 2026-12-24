@@ -62,6 +62,19 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.runtime.exceptions import ExecutionError
 
 
+READ_ONLY_MESSAGE = (
+    "This was blocked because it would change or lock data, and it was run as a "
+    "read-only query. Nothing was changed."
+)
+
+
+#: Not the database's own text: MySQL's names the login and its host.
+DATABASE_PERMISSION_MESSAGE = (
+    "The database refused this: the login this connection uses isn't allowed to do it. "
+    "Ask an administrator to check the connection's access."
+)
+
+
 class TimeoutScope(str, enum.Enum):
     """Which statements a database can enforce a server-side time limit on."""
 
@@ -117,6 +130,14 @@ class DialectCapabilities:
     explain: bool = False
     """Whether explain_statement() returns something this database understands."""
 
+    enforces_read_only: bool = False
+    """
+    Whether begin_read_only() makes the server itself refuse a write.
+
+    Where this is False, a SELECT is only as harmless as the classifier
+    believes it to be: a function with side effects would still run.
+    """
+
     @property
     def bounds_writes(self) -> bool:
         """
@@ -166,10 +187,40 @@ class ExecutionDialect(ABC):
         return None
 
     # ------------------------------------------------------------------
+    # Read-only and single-statement enforcement
+    # ------------------------------------------------------------------
+
+    def begin_read_only(self, conn) -> None:
+        """
+        Make the server refuse writes for the rest of this transaction.
+
+        Default: do nothing, matching enforces_read_only=False.
+        """
+        return None
+
+    def require_single_statement(self, conn) -> None:
+        """
+        Make the server refuse text containing more than one statement.
+
+        The validator already rejects these, but it reads SQL with sqlparse,
+        and sqlparse does not agree with every database about where a string
+        ends. Text it sees as one SELECT can reach the server as `SELECT ...;
+        COMMIT; DELETE ...`, and that COMMIT ends a read-only or preview
+        transaction before the DELETE runs. Only the server's own parser can
+        settle it.
+
+        Default: do nothing. Right for pymysql, which refuses multiple
+        statements unless asked for them (tests/test_dialect_mysql.py). SQL
+        Server and Oracle inherit it unverified, so do not assume they are
+        covered: a SQL Server batch may contain several statements.
+        """
+        return None
+
+    # ------------------------------------------------------------------
     # Preview
     # ------------------------------------------------------------------
 
-    def preview_blocker(self, conn, *, table: str | None) -> str | None:
+    def preview_blocker(self, conn, *, sql: str) -> str | None:
         """
         Why this specific statement must not be previewed, or None to allow.
 
@@ -181,7 +232,7 @@ class ExecutionDialect(ABC):
 
         Called with an open connection so an implementation can ask the
         database. Fail closed: return a reason whenever the answer is not a
-        confident yes, including when the target table cannot be determined.
+        confident yes, including when the tables cannot be determined.
         Losing a row count costs the user a number; getting this wrong
         applies a write they have not approved.
 

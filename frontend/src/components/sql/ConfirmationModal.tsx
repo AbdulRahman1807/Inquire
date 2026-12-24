@@ -112,7 +112,9 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
             <p className="text-xs text-rose-700 mt-1 leading-relaxed dark:text-rose-400">
               {data.queryType === 'DDL'
                 ? 'This statement will change the structure of your database'
-                : 'This query will modify or delete records in your database'}
+                : data.queryType === 'INSERT'
+                  ? 'This query will add records to your database'
+                  : 'This query will modify or delete records in your database'}
               {data.tablesUsed && data.tablesUsed.length > 0 && (
                 <>
                   {' '}

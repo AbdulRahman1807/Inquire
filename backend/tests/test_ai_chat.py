@@ -10,6 +10,8 @@ chat-completions schema (fake_llm_server) for the provider call -- no mocks.
 import json
 import uuid
 
+from tests.grants import grant_tables
+
 
 def _connection_payload(target_db_params, **overrides):
     payload = {
@@ -43,6 +45,7 @@ def _make_ready_connection(client, auth_header, user, target_db_params):
         "/connections", json=_connection_payload(target_db_params), headers=auth_header(user)
     ).json()["id"]
     client.post(f"/connections/{conn_id}/refresh", headers=auth_header(user))
+    grant_tables(user, conn_id)
     return conn_id
 
 
@@ -258,7 +261,7 @@ class TestChatErrorPaths:
 
     def test_malformed_llm_response_is_502(self, client, ai_user, superuser, auth_header, target_db_params, fake_llm_server):
         conn_id = _make_ready_connection(client, auth_header, ai_user, target_db_params)
-        fake_llm_server["state"].response_content = "not json at all"
+        fake_llm_server["state"].response_content = '{"sql": "SELECT'
         client.post("/ai/providers", json=_provider_payload(fake_llm_server), headers=auth_header(superuser))
 
         response = client.post(

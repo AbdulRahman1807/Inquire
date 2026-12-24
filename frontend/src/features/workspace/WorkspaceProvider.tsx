@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { extractErrorMessage } from '../../lib/apiErrors'
 import { apiClient } from '../../services/api/client'
-import type { BackendConnectionOption, Conversation, Message, QueryStatus } from '../../types'
-import { deriveDisplayTitle, toAssistantMessage, toConversation, toMessage } from './adapters'
+import type { BackendConnectionOption, Conversation, Message } from '../../types'
+import {
+  deriveDisplayTitle,
+  toAssistantMessage,
+  toConversation,
+  toFailedConfirmation,
+  toMessage,
+} from './adapters'
 import { WorkspaceContext, type WorkspaceContextValue } from './workspaceContext'
 
 type WorkspaceProviderProps = {
@@ -29,14 +35,25 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         if (cancelled) return;
         const mapped = backendConversations.map((c) => toConversation(c));
         setConversations(mapped);
-        if (mapped.length > 0) {
-          setActiveConversationId(mapped[0].id);
-        }
+        setIsLoadingConversations(false);
+        if (mapped.length === 0) return;
+
+        const { id } = mapped[0];
+        setActiveConversationId(id);
+        setIsLoadingMessages(true);
+        const detail = await apiClient.getConversation(id);
+        if (cancelled) return;
+        setMessagesMap((prev) => ({ ...prev, [id]: detail.messages.map(toMessage) }));
+        setLoadedDetailIds((prev) => new Set(prev).add(id));
       } catch {
         // Leave conversations empty -- the sidebar's existing empty state
-        // covers this.
+        // covers this. If only the messages failed, selecting the
+        // conversation fetches them again.
       } finally {
-        if (!cancelled) setIsLoadingConversations(false);
+        if (!cancelled) {
+          setIsLoadingConversations(false);
+          setIsLoadingMessages(false);
+        }
       }
     }
 
@@ -264,11 +281,11 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   );
 
   const handleExecuteQuery = useCallback(
-    (messageId: string) => {
-      if (!activeConversationId) return;
+    async (messageId: string) => {
+      if (!activeConversationId) return false;
       const conversationId = activeConversationId;
 
-      apiClient
+      return apiClient
         .confirmChatMessage(messageId)
         .then((chatResponse) => {
           const confirmed = toAssistantMessage(chatResponse);
@@ -278,20 +295,16 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
               m.id === messageId ? confirmed : m,
             ),
           }));
+          return chatResponse.status === 'executed';
         })
         .catch((error) => {
           setMessagesMap((prev) => ({
             ...prev,
             [conversationId]: (prev[conversationId] ?? []).map((m) =>
-              m.id === messageId
-                ? {
-                    ...m,
-                    status: 'failed' as QueryStatus,
-                    errorMessage: extractErrorMessage(error, 'Could not execute this query.'),
-                  }
-                : m,
+              m.id === messageId ? toFailedConfirmation(m, error) : m,
             ),
           }));
+          return false;
         });
     },
     [activeConversationId],

@@ -216,7 +216,8 @@ def _classify_merge(statement: Statement) -> StatementType:
 
 def target_table(sql: str) -> str | None:
     """
-    Best-effort name of the table a write statement targets.
+    Best-effort name of the table a write statement targets, with its schema
+    when the statement gives one ("public.machines").
 
     Used for display only -- "this will change 1,247 rows in
     production_orders" reads very differently to a plant operator than
@@ -241,16 +242,28 @@ def target_table(sql: str) -> str | None:
         return None
 
     expecting_name = False
+    parts: list[str] = []
     for token in parsed[0].flatten():
         if token.is_whitespace or (token.ttype is not None and "Comment" in str(token.ttype)):
             continue
 
         if expecting_name:
-            if token.ttype is not None and "Name" in str(token.ttype):
-                return token.value.strip('"`[]')
+            # Double-quoted names arrive as String.Symbol, not Name.
+            if token.ttype is not None and (
+                "Name" in str(token.ttype) or "Symbol" in str(token.ttype)
+            ):
+                parts.append(token.value.strip('"`[]'))
+                expecting_name = False
+                continue
             # Anything else immediately after the introducer means this
             # isn't a shape we understand -- e.g. `DELETE FROM (subquery)`.
             return None
+
+        if parts:
+            if token.value != ".":
+                break
+            expecting_name = True
+            continue
 
         if token.ttype is None:
             continue
@@ -263,7 +276,7 @@ def target_table(sql: str) -> str | None:
         if introduces_target:
             expecting_name = True
 
-    return None
+    return ".".join(parts) or None
 
 
 def _write_verbs_in(statement: Statement) -> set[StatementType]:

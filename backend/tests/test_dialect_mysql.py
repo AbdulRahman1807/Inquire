@@ -26,14 +26,21 @@ message says so.
 """
 
 import uuid
+from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
-from app.runtime.classifier import StatementType
+from app.runtime.classifier import StatementType, classify
 from app.runtime.dialects import TimeoutScope, get_dialect
-from app.runtime.exceptions import ExecutionTimeoutError
+from app.runtime.exceptions import (
+    DatabasePermissionError,
+    ExecutionTimeoutError,
+    ReadOnlyViolationError,
+    SyntaxExecutionError,
+)
 from app.runtime.executor import SQLExecutor
+from tests.grants import grant_tables
 
 pytestmark = pytest.mark.mysql
 
@@ -304,19 +311,165 @@ class TestMySQLRollbackAndPreview:
         with mysql_schema.connect() as conn:
             assert conn.execute(text("SELECT COUNT(*) FROM legacy_log")).scalar() == 1
 
-    def test_preview_refuses_when_the_target_table_is_unknown(self, mysql_schema):
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "WITH c AS (SELECT id FROM customers) DELETE FROM legacy_log WHERE id IN (SELECT id FROM c)",
+            "UPDATE customers c JOIN legacy_log l ON l.id = c.id SET l.note = 'changed'",
+            "UPDATE customers, legacy_log SET legacy_log.note = 'changed'",
+            "DELETE legacy_log FROM customers JOIN legacy_log ON legacy_log.id = customers.id",
+        ],
+    )
+    def test_preview_refuses_when_any_table_does_not_roll_back(self, clean_customers, sql):
+        """An InnoDB table named first must not vouch for the MyISAM one being changed."""
+        _seed(clean_customers, 1)
+        with clean_customers.begin() as conn:
+            conn.execute(text("DELETE FROM legacy_log"))
+            conn.execute(
+                text("INSERT INTO legacy_log (id, note) SELECT id, 'keep me' FROM customers")
+            )
+
+        result = SQLExecutor().preview(
+            clean_customers, sql, statement_type=classify(sql), timeout_seconds=10
+        )
+
+        assert result.counted is False
+        assert "MyISAM" in result.unavailable_reason
+        with clean_customers.connect() as conn:
+            assert conn.execute(text("SELECT note FROM legacy_log")).scalars().all() == ["keep me"]
+
+    def test_preview_still_works_for_a_join_that_rolls_back(
+        self, clean_customers, mysql_target_db_params
+    ):
+        """And for a name given with its database, which is how the model writes them."""
+        _seed(clean_customers, 2)
+        database = mysql_target_db_params["database"]
+        for sql in (
+            "UPDATE customers c LEFT JOIN orders o ON o.customer_id = c.id SET c.name = 'x'",
+            f"DELETE FROM `{database}`.`customers`",
+        ):
+            result = SQLExecutor().preview(
+                clean_customers, sql, statement_type=classify(sql), timeout_seconds=10
+            )
+            assert result.unavailable_reason is None and result.error is None
+            assert result.rows_affected == 2
+        with clean_customers.connect() as conn:
+            assert conn.execute(text("SELECT COUNT(*) FROM customers")).scalar() == 2
+
+    def test_preview_refuses_a_table_with_a_trigger(self):
         """
-        target_table() is best-effort by design. Preview must not treat "I
-        could not tell" as "go ahead" -- it cannot check an engine it cannot
-        name.
+        Simulated: creating a trigger takes SUPER on a server with binary
+        logging on. The real query is run by every other preview test here.
         """
-        blocker = DIALECT.preview_blocker(mysql_schema.connect(), table=None)
-        assert blocker is not None
+        conn = MagicMock()
+        conn.execute.return_value.scalars.return_value.all.return_value = ["InnoDB"]
+        conn.execute.return_value.scalar.return_value = 1
+        assert "trigger" in DIALECT.preview_blocker(conn, sql="DELETE FROM customers")
+
+    def test_preview_refuses_when_the_tables_are_unknown(self, mysql_schema):
+        """
+        Preview must not treat "I could not tell" as "go ahead" -- it cannot
+        check an engine it cannot name.
+        """
+        with mysql_schema.connect() as conn:
+            assert DIALECT.preview_blocker(conn, sql="DELETE /* x */ FROM customers") is not None
+
+    def test_preview_does_not_mistake_another_databases_table_for_a_local_one(self, clean_customers):
+        """elsewhere.customers does not exist, though customers here does."""
+        _seed(clean_customers, 1)
+        result = SQLExecutor().preview(
+            clean_customers,
+            "DELETE FROM elsewhere.customers",
+            statement_type=StatementType.DELETE,
+            timeout_seconds=10,
+        )
+        assert result.unavailable_reason is not None
+
+    def test_the_databases_own_refusal_is_reported_as_permission(self, mysql_schema):
+        with pytest.raises(DatabasePermissionError) as refused:
+            SQLExecutor().execute(
+                mysql_schema,
+                "SELECT * FROM mysql.user",
+                statement_type=StatementType.SELECT,
+                timeout_seconds=10,
+                max_rows=10,
+            )
+        # MySQL's own text names the login and the host it came from.
+        assert "@" not in str(refused.value)
 
     def test_preview_refuses_a_table_that_does_not_exist(self, mysql_schema):
         with mysql_schema.connect() as conn:
-            blocker = DIALECT.preview_blocker(conn, table="no_such_table_here")
+            blocker = DIALECT.preview_blocker(conn, sql="DELETE FROM no_such_table_here")
         assert blocker is not None
+
+
+class TestMySQLReadsAreReadOnly:
+    @staticmethod
+    def _count(engine) -> int:
+        with engine.connect() as conn:
+            return conn.execute(text("SELECT COUNT(*) FROM customers")).scalar()
+
+    def test_a_select_runs_inside_a_read_only_transaction(self, clean_customers):
+        """
+        The other half of the test below, which shows what that transaction
+        refuses. Proving both at once needs a stored function that writes,
+        and creating one takes SUPER on a server with binary logging on.
+        """
+        sent = []
+
+        def record(conn, cursor, statement, *args):
+            sent.append(statement)
+
+        event.listen(clean_customers, "before_cursor_execute", record)
+        try:
+            SQLExecutor().execute(
+                clean_customers,
+                "SELECT id FROM customers",
+                statement_type=StatementType.SELECT,
+                timeout_seconds=10,
+                max_rows=10,
+            )
+        finally:
+            event.remove(clean_customers, "before_cursor_execute", record)
+        assert sent[-2] == "START TRANSACTION READ ONLY"
+        assert "SELECT id FROM customers" in sent[-1]
+
+    @pytest.mark.parametrize("table", ["customers", "legacy_log"])
+    def test_the_transaction_itself_refuses_writes(self, clean_customers, table):
+        """legacy_log is MyISAM, which ignores rollback but not this."""
+        with clean_customers.connect() as conn:
+            DIALECT.begin_read_only(conn)
+            with pytest.raises(Exception) as caught:
+                conn.exec_driver_sql(f"DELETE FROM {table}")
+        assert isinstance(DIALECT.map_error(caught.value, ""), ReadOnlyViolationError)
+
+    def test_a_second_statement_is_refused(self, clean_customers):
+        _seed(clean_customers, 3)
+        with pytest.raises(SyntaxExecutionError):
+            SQLExecutor().explain(
+                clean_customers,
+                "SELECT 1; DELETE FROM customers",
+                analyze=False,
+                timeout_seconds=10,
+            )
+        assert self._count(clean_customers) == 3
+
+    @pytest.mark.parametrize("analyze", [True, False])
+    def test_explain_refuses_a_write(self, clean_customers, analyze):
+        """
+        Unlike PostgreSQL, MySQL refuses the plan of a write as well. Kept,
+        because it can evaluate parts of a statement while planning it. The
+        multi-table form is the one EXPLAIN ANALYZE would really run.
+        """
+        _seed(clean_customers, 3)
+        with pytest.raises(ReadOnlyViolationError, match="read-only"):
+            SQLExecutor().explain(
+                clean_customers,
+                "DELETE c FROM customers c LEFT JOIN orders o ON o.customer_id = c.id",
+                analyze=analyze,
+                timeout_seconds=10,
+            )
+        assert self._count(clean_customers) == 3
 
 
 class TestMySQLLockContention:
@@ -396,6 +549,7 @@ class TestMySQLEndToEnd:
 
         refresh = client.post(f"/connections/{conn_id}/refresh", headers=auth_header(user))
         assert refresh.status_code == 200, refresh.text
+        grant_tables(user, conn_id)
 
         client.post(
             "/ai/providers",
@@ -409,6 +563,44 @@ class TestMySQLEndToEnd:
             headers=auth_header(superuser),
         )
         return conn_id
+
+    def test_a_role_limited_to_one_table_can_use_only_that_table(
+        self,
+        client,
+        superuser,
+        make_role,
+        make_user,
+        auth_header,
+        mysql_target_db_params,
+        mysql_schema,
+        fake_llm_server,
+    ):
+        conn_id = self._connect(
+            client, auth_header, superuser, superuser, mysql_target_db_params, fake_llm_server
+        )
+        database = mysql_target_db_params["database"]
+        role = make_role(permission_codes=["execution:select"])
+        granted = client.put(
+            f"/roles/{role.id}/table-access/{conn_id}",
+            json={"tables": [{"schema_name": database, "table_name": "customers"}]},
+            headers=auth_header(superuser),
+        )
+        assert granted.status_code == 200, granted.text
+        user = make_user(roles=[role])
+
+        def run(sql):
+            return client.post(
+                f"/connections/{conn_id}/execute",
+                json={"sql_generation_result": {"sql": sql}},
+                headers=auth_header(user),
+            ).status_code
+
+        assert run("SELECT * FROM customers") == 200
+        assert run(f"SELECT * FROM `{database}`.`customers`") == 200
+        assert run("SELECT * FROM orders") == 403
+        assert run("SELECT * FROM customers JOIN orders ON orders.customer_id = customers.id") == 403
+        assert run("SELECT * FROM mysql.user") == 403
+        assert run("SELECT 1 /*! UNION SELECT total FROM orders */") == 403
 
     def test_a_question_in_english_returns_rows_from_mysql(
         self,

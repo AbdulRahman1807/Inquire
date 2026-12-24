@@ -21,6 +21,10 @@ class RoleNotFoundError(Exception):
     """Raised when a referenced role id/name does not exist."""
 
 
+class TableNotFoundError(Exception):
+    """Raised when granting access to a table the connection does not have."""
+
+
 class RoleAlreadyExistsError(Exception):
     """Raised when creating a role whose name is already taken."""
 
@@ -98,6 +102,10 @@ class UnsupportedProviderTypeError(Exception):
 
 class ConversationConnectionMismatchError(Exception):
     """Raised when a chat request's connection_id doesn't match the given conversation's own connection."""
+
+
+#: What the person asking sees. The reason itself goes to the audit log.
+GENERATION_FAILED_REPLY = "Something went wrong while answering that. Please try again."
 
 
 class SQLGenerationFailedError(Exception):

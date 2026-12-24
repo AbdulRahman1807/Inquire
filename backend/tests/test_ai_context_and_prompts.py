@@ -67,6 +67,27 @@ class TestSchemaContext:
         assert any(c.endswith("NOT NULL") for c in customers.columns if c.startswith("email"))
 
 
+    def test_tables_the_person_may_not_use_are_left_out(self):
+        context = build_schema_context(
+            _make_snapshot(), DatabaseDialect.POSTGRESQL, allowed={("public", "orders")}
+        )
+        text = serialize_schema_context(context)
+        assert "public.orders" in text
+        # Not even as the target of a foreign key.
+        assert "customers" not in text
+        assert "may not have access" in text
+
+    def test_nothing_is_said_about_access_when_nothing_was_left_out(self):
+        both = {("public", "orders"), ("public", "customers")}
+        for allowed in (None, both):
+            context = build_schema_context(
+                _make_snapshot(), DatabaseDialect.POSTGRESQL, allowed=allowed
+            )
+            text = serialize_schema_context(context)
+            assert "(customer_id) -> customers(id)" in text
+            assert "access" not in text
+
+
 class TestSerializer:
     def test_serialize_schema_context_includes_tables_pk_fk(self):
         context = build_schema_context(_make_snapshot(), DatabaseDialect.POSTGRESQL)
@@ -148,6 +169,22 @@ class TestPromptBuilder:
         )
         assert prompt.user.count("unique-marker-xyz") == 1
 
+    def test_prompt_says_who_it_is_and_what_to_do_without_a_data_question(self):
+        """How well a model follows this needs a real model; see evals/."""
+        from app.ai.context.conversation_context import ConversationContext
+
+        prompt = build_prompt(
+            schema_context=build_schema_context(_make_snapshot(), DatabaseDialect.POSTGRESQL),
+            conversation_context=ConversationContext(),
+            question="what's your name?",
+        )
+        assert "Your name is Inquire" in prompt.system
+        assert "When the message is not a request about the data" in prompt.system
+        # Every example, small talk included, has to show the reply format.
+        answers = [line[3:] for line in prompt.user.splitlines() if line.startswith("A: ")]
+        assert len(answers) == 5
+        assert all(parse_llm_response(answer).answer for answer in answers)
+
 
 class TestResponseParser:
     def test_parses_plain_json(self):
@@ -200,9 +237,24 @@ class TestResponseParser:
         with pytest.raises(ResponseParseError):
             parse_llm_response('{"sql": "SELECT 1;"}')
 
-    def test_invalid_json_raises(self):
+    def test_a_plain_words_reply_is_the_answer_and_never_sql(self):
+        result = parse_llm_response("I can only help with questions about this data.")
+        assert result.answer == "I can only help with questions about this data."
+        assert result.sql == ""
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            '{"answer": "Your orders.", "sql": "SELECT',
+            "DELETE FROM customers",
+            "Here you go:\n```sql\nSELECT 1\n```",
+            "",
+            None,
+        ],
+    )
+    def test_a_broken_reply_raises(self, raw):
         with pytest.raises(ResponseParseError):
-            parse_llm_response("this is not json")
+            parse_llm_response(raw)
 
     def test_missing_sql_key_raises(self):
         with pytest.raises(ResponseParseError):

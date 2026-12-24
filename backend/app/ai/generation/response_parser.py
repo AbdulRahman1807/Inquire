@@ -14,6 +14,9 @@ from dataclasses import dataclass
 
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$")
 
+# A reply that was meant to be JSON or SQL, so not something to show a person.
+_NOT_PROSE_RE = re.compile(r"[{}]|```|^(?:SELECT|WITH|INSERT|UPDATE|DELETE)\b")
+
 
 class ResponseParseError(Exception):
     """Raised when the LLM's raw output doesn't match the expected JSON contract."""
@@ -38,13 +41,22 @@ def _string_field(data: dict, *names: str) -> str | None:
     return None
 
 
-def parse_llm_response(raw_content: str) -> ParsedSQLResponse:
-    text = _CODE_FENCE_RE.sub("", raw_content.strip()).strip()
+def parse_llm_response(raw_content: str | None) -> ParsedSQLResponse:
+    text = _CODE_FENCE_RE.sub("", (raw_content or "").strip()).strip()
+    if not text:
+        raise ResponseParseError("LLM response was empty")
 
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise ResponseParseError(f"LLM response was not valid JSON: {exc}") from exc
+        # Models drop the format when a message isn't about data, and answer
+        # in plain words. Those words are the reply. They never become `sql`,
+        # so nothing in them can run.
+        if not _NOT_PROSE_RE.search(text):
+            return ParsedSQLResponse(sql="", answer=text, sql_explanation="")
+        raise ResponseParseError(
+            f"LLM response was not valid JSON: {exc}. It began: {text[:200]!r}"
+        ) from exc
 
     if not isinstance(data, dict):
         raise ResponseParseError("LLM response JSON is not an object")

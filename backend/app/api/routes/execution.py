@@ -139,7 +139,8 @@ def execute_sql(
     description=(
         "Run EXPLAIN [ANALYZE] on the provided SQL. "
         "Returns the database query planner's execution plan. "
-        "When analyze=true, the query is actually executed (use with care)."
+        "When analyze=true, the query is actually executed, in read-only mode: "
+        "a statement that would change data is refused."
     ),
 )
 def explain_sql(

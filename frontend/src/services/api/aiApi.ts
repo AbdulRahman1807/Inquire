@@ -27,4 +27,11 @@ async function confirmChatMessage(messageId: string): Promise<BackendChatRespons
   return response.data
 }
 
-export const aiApi = { sendChatMessage, confirmChatMessage }
+async function getStarterQuestions(connectionId: string): Promise<string[]> {
+  const { data } = await httpClient.get<string[]>('/ai/starter-questions', {
+    params: { connection_id: connectionId },
+  })
+  return data
+}
+
+export const aiApi = { sendChatMessage, confirmChatMessage, getStarterQuestions }

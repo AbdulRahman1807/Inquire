@@ -135,8 +135,10 @@ class SQLExecutor:
         try:
             with engine.begin() as conn:
                 dialect.apply_timeout(conn, timeout_seconds)
+                dialect.require_single_statement(conn)
 
                 if statement_type == StatementType.SELECT:
+                    dialect.begin_read_only(conn)
                     result = self._execute_select(
                         conn,
                         sql,
@@ -192,6 +194,11 @@ class SQLExecutor:
         try:
             with engine.begin() as conn:
                 dialect.apply_timeout(conn, timeout_seconds)
+                dialect.require_single_statement(conn)
+                # ANALYZE really runs the statement, so a write is refused
+                # here by the database. PostgreSQL still returns the plan of a
+                # write without ANALYZE; MySQL refuses that too.
+                dialect.begin_read_only(conn)
                 # exec_driver_sql for the same reason as _execute_select:
                 # the wrapped statement is the model's SQL and must not have
                 # its colons reinterpreted as bind parameters.
@@ -290,7 +297,7 @@ class SQLExecutor:
             # because on some databases rollback is a property of the table
             # rather than the server -- a MyISAM table would keep the change
             # this method exists to avoid making. Any uncertainty blocks.
-            blocker = dialect.preview_blocker(conn, table=table)
+            blocker = dialect.preview_blocker(conn, sql=sql)
             if blocker is not None:
                 return PreviewResult(target_table=table, unavailable_reason=blocker)
 
@@ -306,6 +313,7 @@ class SQLExecutor:
             transaction = conn.begin()
             try:
                 dialect.apply_timeout(conn, timeout_seconds)
+                dialect.require_single_statement(conn)
                 proxy = conn.exec_driver_sql(self._escape_driver_placeholders(conn, sql))
                 rows_affected = proxy.rowcount if proxy.rowcount >= 0 else 0
                 elapsed_ms = round((time.monotonic() - start) * 1000, 2)

@@ -8,7 +8,9 @@ import { Input } from '../../components/common/Input';
 import { Button } from '../../components/ui/Button';
 import { SendIcon, SparklesIcon, DatabaseIcon } from '../../components/common/Icons';
 import { useToast } from '../../components/common/ToastContext';
+import { requiresConfirmation } from '../../features/workspace/adapters';
 import { useWorkspace } from '../../features/workspace/useWorkspace';
+import { useStarterQuestions } from '../../services/api/hooks';
 
 export const Workspace: React.FC = () => {
   const {
@@ -23,11 +25,16 @@ export const Workspace: React.FC = () => {
     selectConversation: onSelectConversation,
     handleDeleteConversation: onDeleteConversation,
     isGenerating,
+    isLoadingMessages,
     connections,
     isLoadingConnections,
   } = useWorkspace();
 
   const needsConnection = Boolean(activeConversation?.isDraft) && !activeConversation?.connectionId;
+
+  const { data: starterQuestions, isLoading: isLoadingStarters } = useStarterQuestions(
+    activeConversation?.connectionId,
+  );
 
   const [inputText, setInputText] = useState('');
   const [pendingConfirmationMessage, setPendingConfirmationMessage] = useState<Message | null>(null);
@@ -56,29 +63,29 @@ export const Workspace: React.FC = () => {
     onSendMessage(text);
   };
 
+  // Announced only once the server says it ran. A failure needs no toast: it
+  // is shown on the message itself.
+  const executeAndNotify = async (msg: Message) => {
+    const executed = await onExecuteQuery(msg.id);
+    if (executed) {
+      addToast('Query executed', `${msg.sqlReview?.queryType} statement completed`, 'success');
+    }
+  };
+
   const handleExecuteClick = (msgId: string) => {
     const msg = messages.find((m) => m.id === msgId);
     if (!msg || !msg.sqlReview) return;
 
-    const isDangerous =
-      msg.sqlReview.riskLevel === 'HIGH' ||
-      msg.sqlReview.riskLevel === 'CRITICAL' ||
-      msg.sqlReview.queryType === 'UPDATE' ||
-      msg.sqlReview.queryType === 'DELETE' ||
-      msg.sqlReview.queryType === 'DDL';
-
-    if (isDangerous) {
+    if (requiresConfirmation(msg.sqlReview.queryType)) {
       setPendingConfirmationMessage(msg);
     } else {
-      onExecuteQuery(msgId);
-      addToast('Query Executed', 'Executed SELECT statement successfully', 'success');
+      executeAndNotify(msg);
     }
   };
 
   const handleModalConfirmExecution = () => {
     if (pendingConfirmationMessage) {
-      onExecuteQuery(pendingConfirmationMessage.id);
-      addToast('High Risk Executed', 'Action confirmed & database updated', 'warning');
+      executeAndNotify(pendingConfirmationMessage);
       setPendingConfirmationMessage(null);
     }
   };
@@ -135,7 +142,7 @@ export const Workspace: React.FC = () => {
                 </div>
               )}
             </div>
-          ) : messages.length === 0 ? (
+          ) : messages.length === 0 && !isLoadingMessages ? (
             <div className="max-w-3xl mx-auto my-8 space-y-8 animate-fade-in">
               {/* Welcome Card */}
               <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-white via-slate-50 to-cyan-50/50 p-8 border border-slate-200 shadow-md dark:from-zinc-900 dark:via-zinc-900 dark:to-cyan-950/30 dark:border-zinc-800">
@@ -160,64 +167,24 @@ export const Workspace: React.FC = () => {
               </div>
 
               {/* Suggested Questions Grid */}
-              <div className="space-y-3">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-600">
-                  Suggested Starter Queries
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    onClick={() => handleSuggestionClick('Show all active customers ordered by signup date')}
-                    className="p-4 rounded-xl bg-white border border-slate-200 hover:border-cyan-400 hover:shadow-md text-left transition-all group dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-cyan-600"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-cyan-700 group-hover:text-cyan-800 dark:text-cyan-400 dark:group-hover:text-cyan-300">SELECT Query</span>
-                      <span className="text-[10px] text-emerald-600 font-mono font-semibold dark:text-emerald-400">🟢 LOW RISK</span>
-                    </div>
-                    <p className="text-sm text-slate-800 mt-1 font-medium dark:text-zinc-200">
-                      "Show all active customers ordered by signup date"
-                    </p>
-                  </button>
-
-                  <button
-                    onClick={() => handleSuggestionClick('Calculate total revenue and order count for this month')}
-                    className="p-4 rounded-xl bg-white border border-slate-200 hover:border-cyan-400 hover:shadow-md text-left transition-all group dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-cyan-600"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-cyan-700 group-hover:text-cyan-800 dark:text-cyan-400 dark:group-hover:text-cyan-300">Aggregation</span>
-                      <span className="text-[10px] text-emerald-600 font-mono font-semibold dark:text-emerald-400">🟢 LOW RISK</span>
-                    </div>
-                    <p className="text-sm text-slate-800 mt-1 font-medium dark:text-zinc-200">
-                      "Calculate total revenue and order count for this month"
-                    </p>
-                  </button>
-
-                  <button
-                    onClick={() => handleSuggestionClick('Update customer status to VIP for orders over $5000')}
-                    className="p-4 rounded-xl bg-white border border-slate-200 hover:border-amber-400 hover:shadow-md text-left transition-all group dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-amber-600"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-amber-600 group-hover:text-amber-700 dark:text-amber-400 dark:group-hover:text-amber-300">UPDATE Query</span>
-                      <span className="text-[10px] text-amber-600 font-mono font-semibold dark:text-amber-400">🟡 MEDIUM RISK</span>
-                    </div>
-                    <p className="text-sm text-slate-800 mt-1 font-medium dark:text-zinc-200">
-                      "Update customer status to VIP for orders over $5000"
-                    </p>
-                  </button>
-
-                  <button
-                    onClick={() => handleSuggestionClick('Delete inactive user accounts created before 2023')}
-                    className="p-4 rounded-xl bg-white border border-slate-200 hover:border-rose-400 hover:shadow-md text-left transition-all group dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-rose-600"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-rose-600 group-hover:text-rose-700 dark:text-rose-400 dark:group-hover:text-rose-300">DELETE Query</span>
-                      <span className="text-[10px] text-rose-600 font-mono font-semibold dark:text-rose-400">🔴 HIGH RISK</span>
-                    </div>
-                    <p className="text-sm text-slate-800 mt-1 font-medium dark:text-zinc-200">
-                      "Delete inactive user accounts created before 2023"
-                    </p>
-                  </button>
+              {!isLoadingStarters && starterQuestions.length > 0 && (
+                <div className="space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-600">
+                    Try asking
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {starterQuestions.map((question) => (
+                      <button
+                        key={question}
+                        onClick={() => handleSuggestionClick(question)}
+                        className="p-4 rounded-xl bg-white border border-slate-200 hover:border-cyan-400 hover:shadow-md text-left transition-all text-sm text-slate-800 font-medium dark:bg-zinc-900 dark:border-zinc-800 dark:hover:border-cyan-600 dark:text-zinc-200"
+                      >
+                        {question}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           ) : (
             <div className="space-y-6 max-w-4xl mx-auto">
@@ -244,7 +211,7 @@ export const Workspace: React.FC = () => {
           <div className="max-w-4xl mx-auto flex items-center space-x-3">
             <div className="flex-1">
               <Input
-                placeholder="Ask SQL questions in plain English (e.g. 'List top 10 products by sales')..."
+                placeholder="Ask a question in plain English..."
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {

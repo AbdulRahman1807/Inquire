@@ -4,7 +4,7 @@ import { QueryStatusBadge } from '../query/QueryStatusBadge';
 import { SQLReview } from '../sql/SQLReview';
 import { ResultViewer } from '../results/ResultViewer';
 import { SparklesIcon, UserIcon } from '../common/Icons';
-import { resultHeadline } from '../../features/visualization/summarize';
+import { resultHeadline, writeHeadline } from '../../features/visualization/summarize';
 
 export interface ChatBubbleProps {
   message: Message;
@@ -15,13 +15,13 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, onExecute }) =>
   const isUser = message.sender === 'user';
 
   const result = message.executionResult;
-  const headline = React.useMemo(
-    () =>
-      result
-        ? resultHeadline(result.columns, result.rows, result.rows.length < result.totalCount)
-        : null,
-    [result],
-  );
+  const queryType = message.sqlReview?.queryType;
+  const isWrite = queryType !== undefined && queryType !== 'SELECT';
+  const headline = React.useMemo(() => {
+    if (!result) return null;
+    if (isWrite) return writeHeadline(queryType, result.affectedRows);
+    return resultHeadline(result.columns, result.rows, result.rows.length < result.totalCount);
+  }, [result, isWrite, queryType]);
 
   return (
     <div className={`flex items-start space-x-3 max-w-4xl ${isUser ? 'ml-auto flex-row-reverse space-x-reverse' : ''}`}>
@@ -87,8 +87,8 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, onExecute }) =>
           />
         )}
 
-        {/* Embedded Result Viewer */}
-        {message.executionResult && message.status === 'completed' && !isUser && (
+        {/* Embedded Result Viewer. A write has no rows to show. */}
+        {message.executionResult && !isWrite && message.status === 'completed' && !isUser && (
           <ResultViewer result={message.executionResult} />
         )}
       </div>

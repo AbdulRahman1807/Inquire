@@ -1,3 +1,5 @@
+import type { AxiosError } from 'axios'
+import { extractErrorMessage } from '../../lib/apiErrors'
 import type {
   BackendChatResponse,
   BackendConversation,
@@ -35,6 +37,11 @@ export function deriveRiskLevel(statementType: BackendStatementType | null): Ris
     default:
       return 'MEDIUM'
   }
+}
+
+// Same rule as the backend's runtime/confirmation.py: anything but a read.
+export function requiresConfirmation(queryType: QueryType): boolean {
+  return queryType !== 'SELECT'
 }
 
 // The backend never sets a conversation title. This is a display-only label
@@ -118,8 +125,9 @@ function toSQLReviewData(chat: BackendChatResponse): SQLReviewData | undefined {
     // maps 1:1 onto QueryType.
     queryType: (chat.statement_type ?? 'SELECT') as QueryType,
     riskLevel: deriveRiskLevel(chat.statement_type),
-    // Both true-by-construction: a response only reaches display after
-    // backend validation passed and permission was already granted.
+    // The backend validates and checks permission before it returns either an
+    // executed or a confirmation_required response, and refuses with an error
+    // otherwise. A later refusal, at confirm time, is toFailedConfirmation.
     validationStatus: 'Passed',
     permissionStatus: 'Allowed',
     preview: chat.preview ?? undefined,
@@ -140,5 +148,20 @@ export function toAssistantMessage(chat: BackendChatResponse): Message {
     status: toStatus(chat),
     sqlReview: toSQLReviewData(chat),
     executionResult: chat.execution ? toExecutionResult(chat.execution) : undefined,
+  }
+}
+
+// The same turn after confirming it failed. Permission is checked again at
+// confirm time, so a 403 here replaces the "Allowed" shown earlier.
+export function toFailedConfirmation(message: Message, error: unknown): Message {
+  const isRefused = (error as AxiosError)?.response?.status === 403
+  return {
+    ...message,
+    status: 'failed',
+    errorMessage: extractErrorMessage(error, 'Could not execute this query.'),
+    sqlReview:
+      message.sqlReview && isRefused
+        ? { ...message.sqlReview, permissionStatus: 'Denied' }
+        : message.sqlReview,
   }
 }

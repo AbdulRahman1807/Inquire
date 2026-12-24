@@ -3,6 +3,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.deps import (
+    get_context_service,
+    get_database_connection_service,
     get_llm_service,
     get_orchestration_service,
     rate_limit_chat,
@@ -18,7 +20,10 @@ from app.runtime.exceptions import (
 )
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.llm_provider import LLMProviderCreate, LLMProviderRead, LLMProviderUpdate
+from app.services.context_service import ContextService
+from app.services.database_connection_service import DatabaseConnectionService
 from app.services.exceptions import (
+    GENERATION_FAILED_REPLY,
     ConversationAccessDeniedError,
     ConversationConnectionMismatchError,
     ConversationNotFoundError,
@@ -57,6 +62,21 @@ def _to_chat_response(result) -> ChatResponse:
     )
 
 
+@router.get("/starter-questions", response_model=list[str])
+def starter_questions(
+    connection_id: UUID,
+    connection_service: DatabaseConnectionService = Depends(get_database_connection_service),
+    context_service: ContextService = Depends(get_context_service),
+    current_user: User = Depends(require_permission("ai:chat")),
+):
+    """Questions to suggest on an empty chat, from the tables the caller may use."""
+    try:
+        connection = connection_service.get_connection(connection_id, current_user=current_user)
+    except DatabaseConnectionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return context_service.starter_questions(connection, current_user)
+
+
 @router.post("/chat", response_model=ChatResponse, dependencies=[Depends(rate_limit_chat)])
 def chat(
     data: ChatRequest,
@@ -83,7 +103,11 @@ def chat(
     except UnsupportedProviderTypeError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except SQLGenerationFailedError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+        # The reason is in the audit log; it means nothing to the person asking.
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=GENERATION_FAILED_REPLY,
+        ) from exc
     except SQLValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
