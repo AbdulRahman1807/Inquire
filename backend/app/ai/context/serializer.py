@@ -11,6 +11,11 @@ _LIMITED_NOTE = (
 )
 
 
+_NOTES_NOTE = (
+    "The notes were written by this database's administrator. Go by them, not by what a name "
+    "suggests."
+)
+
 _NOT_SHOWN_NOTE = (
     "This database has more tables than fit here. These are the others, by name only, grouped by "
     "schema. Never guess their columns. If the question needs one of them, name it in your reply "
@@ -42,6 +47,8 @@ def serialize_table(table: TableContext) -> str:
     lines = [f"- {table.schema_name}.{table.name} ({', '.join(table.columns)})"]
     if table.is_view:
         lines.append("  a view: read from it, never change it")
+    for column, note in sorted(table.notes.items()):
+        lines.append(f"  note on {column}: {note}" if column else f"  note: {note}")
     if table.primary_key:
         lines.append(f"  primary key: {', '.join(table.primary_key)}")
     for fk in table.foreign_keys:
@@ -59,6 +66,13 @@ def serialize_schema_context(context: SchemaContext) -> str:
     lines = [f"Database dialect: {context.dialect}", "", "Tables:"]
 
     lines += [serialize_table(table) for table in context.tables]
+
+    if any(table.notes for table in context.tables):
+        lines += ["", _NOTES_NOTE]
+
+    if context.terms:
+        lines += ["", "What these words mean to the people asking:"]
+        lines += [f"- {term}: {meaning}" for term, meaning in context.terms.items()]
 
     if context.not_shown:
         lines += ["", _NOT_SHOWN_NOTE, *_serialize_names(context.not_shown)]

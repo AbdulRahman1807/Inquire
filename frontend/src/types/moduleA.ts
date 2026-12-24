@@ -229,6 +229,20 @@ export type BackendDatabaseTable = {
   indexes: BackendDatabaseIndex[]
 }
 
+// Mirrors app/schemas/schema_note.py. The fields that don't apply are empty.
+export type SchemaNote = {
+  schema_name: string
+  table_name: string
+  column_name: string
+  term: string
+  note: string
+}
+
+export type SchemaNotes = {
+  can_edit: boolean
+  notes: SchemaNote[]
+}
+
 // Mirrors app/schemas/audit_log.py exactly.
 export type BackendAuditLog = {
   id: string

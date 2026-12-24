@@ -6,6 +6,7 @@ from app.ai.context.table_selection import select_tables
 from app.models.database_connection import DatabaseConnection
 from app.models.user import User
 from app.repositories.message_repository import MessageRepository
+from app.repositories.schema_note_repository import SchemaNoteRepository
 from app.repositories.schema_snapshot_repository import SchemaSnapshotRepository
 from app.services.exceptions import SchemaSnapshotNotFoundError
 from app.services.starter_questions import build_starter_questions
@@ -21,10 +22,12 @@ class ContextService:
         snapshot_repository: SchemaSnapshotRepository,
         message_repository: MessageRepository,
         table_access_service: TableAccessService,
+        note_repository: SchemaNoteRepository,
     ) -> None:
         self.snapshot_repository = snapshot_repository
         self.message_repository = message_repository
         self.table_access_service = table_access_service
+        self.note_repository = note_repository
 
     def build_schema_context(
         self, connection: DatabaseConnection, user: User, *, question: str, earlier: str = ""
@@ -44,6 +47,7 @@ class ContextService:
             snapshot,
             connection.dialect,
             allowed=self.table_access_service.allowed_tables(user, connection.id),
+            notes=self.note_repository.list_for_connection(connection.id),
         )
         return select_tables(context, question, earlier=earlier)
 

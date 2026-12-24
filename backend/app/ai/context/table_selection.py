@@ -18,6 +18,9 @@ from app.ai.context.serializer import serialize_table
 #: Roughly 4,000 tokens. A database that fits is always sent whole.
 MAX_SCHEMA_LENGTH = 12_000
 
+#: The same for the business terms, on top of the tables.
+MAX_TERMS_LENGTH = 4_000
+
 _STOPWORDS = frozenset(
     "a all an and any are as at be by did do does each for from get give had has have how i in is "
     "it its last list many me most much my not of on or our per show than that the their them "
@@ -57,13 +60,19 @@ def select_tables(context: SchemaContext, question: str, *, earlier: str = "") -
     when all of it fits. *earlier* is the recent conversation: it counts for
     less, but a follow-up such as "and by month?" has nothing else to go on.
     """
+    asked = _words(f"{question} {earlier}")
+    meant = {term: note for term, note in context.terms.items() if _words(term) <= asked}
+    if sum(len(term) + len(note) for term, note in context.terms.items()) > MAX_TERMS_LENGTH:
+        context = replace(context, terms=meant)
+
     sizes = {id(table): len(serialize_table(table)) for table in context.tables}
     if sum(sizes.values()) <= MAX_SCHEMA_LENGTH:
         return context
 
     chosen: set[int] = set()
     room = MAX_SCHEMA_LENGTH
-    ranked = _ranked(context.tables, question, earlier)
+    # What a term means often names the table it is about.
+    ranked = _ranked(context.tables, question, " ".join([earlier, *meant.values()]))
     for table in ranked:
         # The best match goes in whatever its size.
         if not chosen or sizes[id(table)] <= room:
@@ -80,8 +89,10 @@ def select_tables(context: SchemaContext, question: str, *, earlier: str = "") -
 def _ranked(tables: list[TableContext], question: str, earlier: str) -> list[TableContext]:
     names = [_words(table.name) for table in tables]
     columns = [_words(" ".join(table.columns)) for table in tables]
+    notes = [_words(" ".join(table.notes.values())) for table in tables]
     in_names = Counter(word for words in names for word in words)
     in_columns = Counter(word for words in columns for word in words)
+    in_notes = Counter(word for words in notes for word in words)
 
     def score(index: int, text: str) -> float:
         table = tables[index]
@@ -94,6 +105,8 @@ def _ranked(tables: list[TableContext], question: str, earlier: str) -> list[Tab
                 total += 3  # Names run together, such as "custorders".
             if found := _match(word, columns[index]):
                 total += log(1 + len(tables) / in_columns[found])
+            if found := _match(word, notes[index]):
+                total += 2 * log(1 + len(tables) / in_notes[found])
         if re.search(rf"(?<!\w){re.escape(table.name.lower())}(?!\w)", text.lower()):
             total += 100  # Named outright.
         return total

@@ -11,14 +11,22 @@ import { useToast } from '../../components/common/ToastContext'
 import { apiClient } from '../../services/api/client'
 import { useConnectionsData } from '../../services/api/hooks'
 import { extractErrorMessage } from '../../lib/apiErrors'
+import type { SchemaNote, SchemaNotes } from '../../types/moduleA'
+import { useAuth } from '../auth/useAuth'
 import { toSchemaTable } from './adapters'
+import { NoteField } from './NoteField'
+import { TermsCard } from './TermsCard'
+
+const NO_NOTES: SchemaNotes = { can_edit: false, notes: [] }
 
 export function SchemaExplorerPage() {
   const { data: connections } = useConnectionsData()
   const { addToast } = useToast()
+  const { hasPermission } = useAuth()
 
   const [manualConnectionId, setManualConnectionId] = useState('')
   const [tables, setTables] = useState<ReturnType<typeof toSchemaTable>[]>([])
+  const [notes, setNotes] = useState<SchemaNotes>(NO_NOTES)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
   const [searchTerm, setSearchTerm] = useState('')
@@ -35,9 +43,16 @@ export function SchemaExplorerPage() {
     async function loadTables() {
       setIsLoading(true)
       setError('')
+      // Until this connection's tables are here, the ones on screen belong to
+      // the last one, and must not be edited.
+      setNotes(NO_NOTES)
       try {
-        const backendTables = await apiClient.getConnectionTables(selectedConnectionId)
+        const [backendTables, savedNotes] = await Promise.all([
+          apiClient.getConnectionTables(selectedConnectionId),
+          apiClient.getSchemaNotes(selectedConnectionId),
+        ])
         if (!cancelled) {
+          setNotes(savedNotes)
           setTables(backendTables.map((t) => toSchemaTable(t, selectedConnectionId)))
         }
       } catch (err) {
@@ -59,7 +74,11 @@ export function SchemaExplorerPage() {
     setIsRefreshing(true)
     try {
       await apiClient.refreshSchema(selectedConnectionId)
-      const backendTables = await apiClient.getConnectionTables(selectedConnectionId)
+      const [backendTables, savedNotes] = await Promise.all([
+        apiClient.getConnectionTables(selectedConnectionId),
+        apiClient.getSchemaNotes(selectedConnectionId),
+      ])
+      setNotes(savedNotes)
       setTables(backendTables.map((t) => toSchemaTable(t, selectedConnectionId)))
       addToast('Schema refreshed', '', 'success')
     } catch (err) {
@@ -68,6 +87,31 @@ export function SchemaExplorerPage() {
       setIsRefreshing(false)
     }
   }
+
+  const canEdit = notes.can_edit && hasPermission('connections:write')
+
+  const saveNote = async (subject: Partial<SchemaNote>, note: string) => {
+    try {
+      await apiClient.saveSchemaNote(selectedConnectionId, {
+        schema_name: '',
+        table_name: '',
+        column_name: '',
+        term: '',
+        ...subject,
+        note,
+      })
+      setNotes(await apiClient.getSchemaNotes(selectedConnectionId))
+      return true
+    } catch (err) {
+      addToast('Note not saved', extractErrorMessage(err, 'Could not save the note.'), 'error')
+      return false
+    }
+  }
+
+  const noteOn = (schema: string, table: string, column = '') =>
+    notes.notes.find(
+      (n) => n.schema_name === schema && n.table_name === table && n.column_name === column,
+    )?.note ?? ''
 
   const query = searchTerm.trim().toLowerCase()
   const filteredTables = query
@@ -90,6 +134,7 @@ export function SchemaExplorerPage() {
           Connection
           <select
             className="h-11 min-w-64 rounded-md border border-slate-300 bg-white px-3 text-slate-950 outline-none focus:border-cyan-700 focus:ring-4 focus:ring-cyan-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-cyan-500 dark:focus:ring-cyan-500/20"
+            disabled={isRefreshing}
             onChange={(e) => setManualConnectionId(e.target.value)}
             value={selectedConnectionId}
           >
@@ -125,10 +170,34 @@ export function SchemaExplorerPage() {
           value={searchTerm}
         />
       </div>
+      {tables.length > 0 && (
+        <TermsCard
+          canEdit={canEdit}
+          key={selectedConnectionId}
+          onSave={(term, note) => saveNote({ term }, note)}
+          terms={notes.notes.filter((n) => n.term)}
+        />
+      )}
+      {canEdit && tables.length > 0 && (
+        <p className="text-sm text-slate-600 dark:text-zinc-400">
+          Notes help the AI understand your tables. They are sent to your AI provider with questions, so don't put
+          passwords or private data in them.
+        </p>
+      )}
       <section className="grid gap-5">
         {filteredTables.map((table) => (
           <Card key={table.id}>
             <CardHeader description={`${table.schema}.${table.name}`} title={table.name} />
+            {(canEdit || noteOn(table.schema, table.name)) && (
+              <div className="px-5 pt-5">
+                <NoteField
+                  canEdit={canEdit}
+                  note={noteOn(table.schema, table.name)}
+                  onSave={(note) => saveNote({ schema_name: table.schema, table_name: table.name }, note)}
+                  subject={table.name}
+                />
+              </div>
+            )}
             <div className="grid gap-3 p-5 md:grid-cols-2 xl:grid-cols-4">
               {table.columns.map((column) => (
                 <div
@@ -143,6 +212,16 @@ export function SchemaExplorerPage() {
                   <p className="mt-3 text-xs uppercase tracking-wide text-slate-500 dark:text-zinc-500">
                     {column.nullable ? 'Nullable' : 'Required'}
                   </p>
+                  <div className="mt-3">
+                    <NoteField
+                      canEdit={canEdit}
+                      note={noteOn(table.schema, table.name, column.name)}
+                      onSave={(note) =>
+                        saveNote({ schema_name: table.schema, table_name: table.name, column_name: column.name }, note)
+                      }
+                      subject={`${table.name}.${column.name}`}
+                    />
+                  </div>
                 </div>
               ))}
             </div>
