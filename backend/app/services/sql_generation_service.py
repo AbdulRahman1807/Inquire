@@ -132,7 +132,12 @@ class SQLGenerationService:
                 provider="",
             )
 
-        schema_context = self.context_service.build_schema_context(connection, current_user)
+        schema_context = self.context_service.build_schema_context(
+            connection,
+            current_user,
+            question=message,
+            earlier=" ".join(turn.content for turn in conversation_context.turns[-4:]),
+        )
         prompt = self.prompt_service.build(
             schema_context=schema_context,
             conversation_context=conversation_context,
@@ -206,7 +211,10 @@ class SQLGenerationService:
             conversation_id, current_user=current_user
         )
 
-        schema_context = self.context_service.build_schema_context(connection, current_user)
+        # With the failed statement, so the tables it used are described.
+        schema_context = self.context_service.build_schema_context(
+            connection, current_user, question=f"{question}\n{failed_sql}"
+        )
         prompt = self.prompt_service.build_repair(
             schema_context=schema_context,
             question=question,

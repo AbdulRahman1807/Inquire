@@ -113,6 +113,33 @@ class TestRefreshAndVersioning:
                 conn.execute(text("DROP TABLE IF EXISTS metadata_version_bump_marker"))
             engine.dispose()
 
+    def test_views_are_read_with_their_columns(
+        self, client, connections_user, auth_header, target_db_params
+    ):
+        engine = _target_engine(target_db_params)
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("CREATE VIEW plain_view AS SELECT 1 AS n, 'x'::text AS label"))
+                conn.execute(text("CREATE MATERIALIZED VIEW stored_view AS SELECT now() AS at"))
+            conn_id = client.post(
+                "/connections", json=_payload(target_db_params), headers=auth_header(connections_user)
+            ).json()["id"]
+
+            body = client.post(
+                f"/connections/{conn_id}/refresh", headers=auth_header(connections_user)
+            ).json()
+
+            public = next(s for s in body["schemas"] if s["name"] == "public")
+            assert {"plain_view", "stored_view"} <= {v["name"] for v in public["views"]}
+            columns = {t["name"]: [c["name"] for c in t["columns"]] for t in public["tables"]}
+            assert columns["plain_view"] == ["label", "n"]
+            assert columns["stored_view"] == ["at"]
+        finally:
+            with engine.begin() as conn:
+                conn.execute(text("DROP VIEW IF EXISTS plain_view"))
+                conn.execute(text("DROP MATERIALIZED VIEW IF EXISTS stored_view"))
+            engine.dispose()
+
     def test_refresh_against_an_unreachable_database_is_502_not_500(
         self, client, connections_user, auth_header
     ):

@@ -40,7 +40,7 @@ export function TableAccessEditor({ roleId, value, onChange }: TableAccessEditor
         if (!isMounted) return
         const names = tables.map((t) => ({ schema_name: t.schema_name, table_name: t.name }))
         const known = new Set(names.map(tableKey))
-        // Granted views and since-dropped tables aren't in the table list.
+        // Tables dropped since they were granted aren't in the table list.
         // Showing them keeps saving from silently removing them.
         const extra = saved.tables.filter((t) => !known.has(tableKey(t)))
         setLoaded({ connectionId, tables: [...names, ...extra], saved })

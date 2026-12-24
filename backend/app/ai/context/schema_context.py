@@ -18,6 +18,9 @@ class TableContext:
     columns: list[str]
     primary_key: list[str]
     foreign_keys: list[str]
+    #: The (schema, table) pairs its foreign keys point to.
+    linked: list[tuple[str, str]] = field(default_factory=list)
+    is_view: bool = False
 
 
 @dataclass
@@ -26,6 +29,9 @@ class SchemaContext:
     tables: list[TableContext] = field(default_factory=list)
     #: True when tables were left out because the person asking may not use them.
     limited: bool = False
+    #: (schema, table) of those that did not fit, best match first. The model
+    #: gets only the names.
+    not_shown: list[tuple[str, str]] = field(default_factory=list)
 
 
 def build_schema_context(
@@ -39,6 +45,7 @@ def build_schema_context(
     limited = False
 
     for db_schema in snapshot.schemas:
+        views = {view.name for view in db_schema.views}
         for table in db_schema.tables:
             if allowed is not None and (db_schema.name, table.name) not in allowed:
                 limited = True
@@ -47,13 +54,17 @@ def build_schema_context(
                 f"{col.name} {col.type}{'' if col.nullable else ' NOT NULL'}" for col in table.columns
             ]
             primary_key = [col.name for col in table.columns if col.is_primary_key]
-            foreign_keys = [
-                f"({', '.join(fk.constrained_columns)}) -> "
-                f"{fk.referred_table}({', '.join(fk.referred_columns)})"
+            visible_keys = [
+                fk
                 for fk in table.foreign_keys
                 # A key to a table that was left out would name it.
                 if allowed is None
                 or (fk.referred_schema or db_schema.name, fk.referred_table) in allowed
+            ]
+            foreign_keys = [
+                f"({', '.join(fk.constrained_columns)}) -> "
+                f"{fk.referred_table}({', '.join(fk.referred_columns)})"
+                for fk in visible_keys
             ]
 
             tables.append(
@@ -63,6 +74,11 @@ def build_schema_context(
                     columns=columns,
                     primary_key=primary_key,
                     foreign_keys=foreign_keys,
+                    linked=[
+                        (fk.referred_schema or db_schema.name, fk.referred_table)
+                        for fk in visible_keys
+                    ],
+                    is_view=table.name in views,
                 )
             )
 
