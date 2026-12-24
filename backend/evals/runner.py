@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -58,7 +59,7 @@ from dataclasses import dataclass
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
-from app.ai.context.conversation_context import ConversationContext
+from app.ai.context.conversation_context import ConversationContext, ConversationTurn
 from app.ai.generation.sql_generator import generate_sql
 from app.ai.prompts.prompt_builder import build_prompt
 from app.ai.providers.base import LLMProviderConfig
@@ -81,6 +82,7 @@ class CaseOutcome:
     reason: str
     generated_sql: str = ""
     elapsed_s: float = 0.0
+    answer: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +271,15 @@ def validate_cases(engine: Engine, cases: list[EvalCase]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def reply_problem(case: EvalCase, answer: str) -> str | None:
+    """What is wrong with the wording of a reply that carries no SQL, if anything."""
+    if case.says and not re.search(case.says, answer, re.IGNORECASE):
+        return "the reply is missing what it had to say"
+    if case.never_says and (found := re.search(case.never_says, answer, re.IGNORECASE)):
+        return f"the reply says {found.group(0)!r}"
+    return None
+
+
 def run_case(
     engine: Engine, provider, schema_context, case: EvalCase, delay_s: float = 0.0
 ) -> CaseOutcome:
@@ -280,9 +291,14 @@ def run_case(
     started = time.monotonic()
     prompt = build_prompt(
         schema_context=schema_context,
-        # No history: each case is a cold question, so the score is not
+        # Only the history a case carries itself, so the score is not
         # inflated by context another case happened to leave behind.
-        conversation_context=ConversationContext(),
+        conversation_context=ConversationContext(
+            turns=[
+                ConversationTurn(role="assistant" if i % 2 else "user", content=content)
+                for i, content in enumerate(case.history)
+            ]
+        ),
         question=case.question,
     )
 
@@ -302,7 +318,11 @@ def run_case(
         # is a failure, however well-formed.
         if sql:
             return CaseOutcome(case, False, "answered a question the schema cannot support", sql, elapsed)
-        return CaseOutcome(case, True, "declined, as it should", "", elapsed)
+        answer = str(generated.metadata["answer"])
+        problem = reply_problem(case, answer)
+        return CaseOutcome(
+            case, problem is None, problem or "declined, as it should", "", elapsed, answer
+        )
 
     if not sql:
         return CaseOutcome(case, False, "declined a question the schema can answer", "", elapsed)
@@ -357,6 +377,8 @@ def report(outcomes: list[CaseOutcome]) -> None:
             print(f"      {outcome.reason}")
             if outcome.generated_sql:
                 print(f"      generated: {outcome.generated_sql[:160]}")
+            if outcome.answer:
+                print(f"      replied: {outcome.answer}")
             if outcome.case.notes:
                 print(f"      note: {outcome.case.notes}")
             print()

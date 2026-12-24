@@ -181,6 +181,22 @@ class TestPromptBuilder:
         )
         assert prompt.user.count("unique-marker-xyz") == 1
 
+    def test_prompt_says_who_it_is_and_what_to_do_without_a_data_question(self):
+        """How well a model follows this needs a real model; see evals/."""
+        from app.ai.context.conversation_context import ConversationContext
+
+        prompt = build_prompt(
+            schema_context=build_schema_context(_make_snapshot(), DatabaseDialect.POSTGRESQL),
+            conversation_context=ConversationContext(),
+            question="what's your name?",
+        )
+        assert "Your name is Inquire" in prompt.system
+        assert "When the message is not a request about the data" in prompt.system
+        # Every example, small talk included, has to show the reply format.
+        answers = [line[3:] for line in prompt.user.splitlines() if line.startswith("A: ")]
+        assert len(answers) == 5
+        assert all(parse_llm_response(answer).answer for answer in answers)
+
 
 class TestResponseParser:
     def test_parses_plain_json(self):
