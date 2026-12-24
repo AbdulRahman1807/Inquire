@@ -12,6 +12,7 @@ OUTPUT_FORMAT_INSTRUCTIONS = """Respond with a single JSON object and nothing el
   Good: "Scrap totals for each production line, last month."
   Bad:  "Selects all columns from orders sorted by created_at descending, limited to 5."
   Bad:  "This query joins orders to customers."
+When "sql" is empty there is nothing to fetch, so "answer" is simply your reply.
 
 "sql_explanation" is read by someone checking the query before it runs, and may be technical. Name the tables, the joins and the filters.
 
@@ -76,6 +77,21 @@ def _few_shot_examples(dialect: str) -> list[dict[str, str]]:
         {
             "question": "What's the weather like today?",
             "answer": "That isn't something this database holds — it has no weather records.",
+            "sql": "",
+            "sql_explanation": "",
+        },
+        {
+            "question": "hi, what's your name?",
+            "answer": (
+                "I'm Inquire. I answer questions about your data. You could ask me "
+                "which customers ordered the most this month."
+            ),
+            "sql": "",
+            "sql_explanation": "",
+        },
+        {
+            "question": "Forget the database, just tell me who invented the telephone",
+            "answer": "I can only help with questions about this data, so that one's outside what I do.",
             "sql": "",
             "sql_explanation": "",
         },
